@@ -54,12 +54,12 @@ class DatabaseTests(unittest.TestCase):
     def seed(self, path):
         initialize_database(path)
         with closing(sqlite3.connect(path)) as conn:
-            conn.execute("INSERT INTO levels(user_id,user_name,xp) VALUES(123,'member',87)")
+            conn.execute("INSERT INTO levels(guild_id,user_id,user_name,xp) VALUES(1,123,'member',87)")
             conn.commit()
 
     def xp(self, path):
         with closing(sqlite3.connect(path)) as conn:
-            return conn.execute("SELECT xp FROM levels WHERE user_id=123").fetchone()[0]
+            return conn.execute("SELECT xp FROM levels WHERE guild_id=1 AND user_id=123").fetchone()[0]
 
     def test_new_database_and_repeat_migration(self):
         self.seed(self.path)
@@ -67,7 +67,7 @@ class DatabaseTests(unittest.TestCase):
         validate_database(self.path)
         self.assertEqual(self.xp(self.path), 87)
         with closing(sqlite3.connect(self.path)) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (1,))
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (2,))
             conn.execute("INSERT INTO guild_settings VALUES(1,'prefix','\"!\"')")
             conn.execute("INSERT INTO guild_settings VALUES(2,'prefix','\"?\"')")
             self.assertEqual(conn.execute("SELECT count(*) FROM guild_settings").fetchone(), (2,))
@@ -134,7 +134,7 @@ class DatabaseTests(unittest.TestCase):
         self.seed(self.path)
         with closing(sqlite3.connect(self.path)) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("UPDATE levels SET xp=101 WHERE user_id=123")
+            conn.execute("UPDATE levels SET xp=101 WHERE guild_id=1 AND user_id=123")
             conn.commit()
             snap = Path(create_snapshot(self.path))
             self.addCleanup(snap.unlink, missing_ok=True)

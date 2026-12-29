@@ -5,6 +5,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from datetime import datetime, timezone
 import config
+from core.routing import is_command_message
 
 BUMP_COOLDOWN_SECONDS = 7200       # 2 Hours
 BUMP_PRE_REMINDER_SECONDS = 6300   # 1 Hour 45 Minutes (15 min warning)
@@ -235,7 +236,7 @@ class Bumping(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        if not message.guild or message.content.startswith(config.COMMAND_PREFIXES):
+        if not message.guild or await is_command_message(self.bot,message):
             return
 
         if message.author.id == DISBOARD_BOT_ID and message.embeds:

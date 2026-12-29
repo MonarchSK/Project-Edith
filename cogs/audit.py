@@ -4,6 +4,7 @@ import discord
 from discord.ext import commands, tasks
 from datetime import datetime, timezone, timedelta
 import config
+from core.routing import configured_channel, private_log_channel
 
 RETENTION_DAYS = 3
 
@@ -19,20 +20,17 @@ class AuditLogs(commands.Cog):
 
     async def get_or_create_audit_channel(self, guild: discord.Guild) -> discord.TextChannel | None:
         """Finds or provisions an #audit-logs channel inside the 🛠️ BACKUPS & CONTROL category."""
+        channel = await configured_channel(self.bot,guild,"audit")
+        if channel:
+            return channel
+
         if guild.id in self.audit_channel_cache:
             cached_chan = guild.get_channel(self.audit_channel_cache[guild.id])
-            if cached_chan and isinstance(cached_chan, discord.TextChannel):
+            if private_log_channel(cached_chan,guild):
                 return cached_chan
 
-        cfg_id = config.AUDIT_LOGS_CHANNEL_ID
-        if cfg_id:
-            chan = guild.get_channel(cfg_id)
-            if chan and isinstance(chan, discord.TextChannel):
-                self.audit_channel_cache[guild.id] = chan.id
-                return chan
-
         for c in guild.text_channels:
-            if c.name.lower() in ["audit-logs", "message-logs", "msg-logs", "server-audits"]:
+            if c.name.lower() in ["audit-logs", "message-logs", "msg-logs", "server-audits"] and private_log_channel(c,guild):
                 self.audit_channel_cache[guild.id] = c.id
                 return c
 

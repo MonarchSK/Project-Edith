@@ -8,6 +8,7 @@ from discord.ext import commands
 from datetime import datetime, timezone, timedelta
 from typing import Union
 import config
+from core.routing import configured_channel, private_log_channel
 
 MAX_PURGE_LIMIT = 100
 CONFIRMATION_DELETE_DELAY = 5
@@ -115,19 +116,13 @@ class Moderation(commands.Cog):
             if guild:
                 for name in ["mod-logs", "audit-logs", "server-logs"]:
                     found = discord.utils.get(guild.text_channels, name=name)
-                    if found:
+                    if private_log_channel(found,guild):
                         channel = found
                         break
 
-            if not channel:
-                log_id = config.AUDIT_LOGS_CHANNEL_ID or config.TICKET_LOGS_CHANNEL_ID
-                if log_id:
-                    channel = self.bot.get_channel(log_id)
-                    if not channel:
-                        try:
-                            channel = await self.bot.fetch_channel(log_id)
-                        except Exception:
-                            channel = None
+            if guild:
+                channel = (await configured_channel(self.bot,guild,"audit")
+                           or await configured_channel(self.bot,guild,"ticket_logs") or channel)
 
             if channel and isinstance(channel, discord.TextChannel):
                 await channel.send(embed=embed)

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import config
 from core.database import open_database, restore_database
 from core.settings import GuildSettings
+from core.routing import configured_channel, guild_prefixes, resolve_prefix, private_log_channel
 
 DB_PATH = getattr(config, "DB_PATH", "bot_database.db")
 KEEP_DIAGNOSTIC_REPORTS_COUNT = 3
@@ -21,11 +22,11 @@ intents.message_content = True
 intents.voice_states = True
 
 
-def generate_command_directory_embed(bot: commands.Bot, guild: discord.Guild) -> discord.Embed:
+async def generate_command_directory_embed(bot: commands.Bot, guild: discord.Guild) -> discord.Embed:
     """Dynamically builds a scannable directory by reading active commands across loaded cogs."""
     total_commands = len([c for c in bot.commands if not c.hidden])
 
-    prefix_display = " or ".join(f"`{prefix}`" for prefix in config.COMMAND_PREFIXES)
+    prefix_display = " or ".join(f"`{prefix}`" for prefix in await guild_prefixes(bot, guild))
     embed = discord.Embed(
         title="🤖 Project-Edith // Active Command Roster",
         description=(
@@ -58,7 +59,8 @@ def generate_command_directory_embed(bot: commands.Bot, guild: discord.Guild) ->
         "LayoutSetup": ("🛠️ Control Layout", "Provisions administrative categories and channels"),
         "Nicknames": ("🏷️ Identity Terminal", "Self-service nickname changes with level verification"),
         "Tickets": ("📂 Dispatch & Tickets", "Private support desks and staff application workflows"),
-        "PrivateVC": ("🔒 Private Voice Lounges", "On-demand invite-only voice rooms with auto-cleanup")
+        "PrivateVC": ("🔒 Private Voice Lounges", "On-demand invite-only voice rooms with auto-cleanup"),
+        "ServerSettings": ("⚙️ Server Settings", "Configure server-local prefixes and channels")
     }
 
     for cog_name, cog in sorted(bot.cogs.items()):
@@ -95,19 +97,11 @@ def generate_command_directory_embed(bot: commands.Bot, guild: discord.Guild) ->
     return embed
 
 
-async def resolve_or_create_commands_channel(guild: discord.Guild) -> discord.TextChannel | None:
+async def resolve_or_create_commands_channel(bot, guild: discord.Guild) -> discord.TextChannel | None:
     """Finds by ID, finds by fuzzy name match, or automatically provisions a #bot-commands channel."""
-    channel_id = config.COMMANDS_CHANNEL_ID
-    if channel_id and channel_id != 0:
-        chan = guild.get_channel(channel_id)
-        if chan and isinstance(chan, discord.TextChannel):
-            return chan
-        try:
-            fetched = await guild.fetch_channel(channel_id)
-            if isinstance(fetched, discord.TextChannel):
-                return fetched
-        except Exception:
-            pass
+    channel = await configured_channel(bot, guild, "commands")
+    if channel:
+        return channel
 
     candidates = [
         "bot-commands", "commands", "bot-cmd", "bot-directives",
@@ -115,7 +109,7 @@ async def resolve_or_create_commands_channel(guild: discord.Guild) -> discord.Te
     ]
     for c in guild.text_channels:
         lower_name = c.name.lower()
-        if any(term in lower_name for term in candidates):
+        if c.id != config.BACKUP_CHANNEL_ID and any(term in lower_name for term in candidates):
             return c
 
     target_category = None
@@ -144,7 +138,7 @@ async def resolve_or_create_commands_channel(guild: discord.Guild) -> discord.Te
 
 async def update_command_channel_panel(bot: commands.Bot, guild: discord.Guild) -> tuple[bool, str]:
     """Finds or creates a permanent command panel in the designated commands channel and edits it in-place."""
-    channel = await resolve_or_create_commands_channel(guild)
+    channel = await resolve_or_create_commands_channel(bot, guild)
     if not channel:
         return False, "Could not find or automatically create a commands text channel."
 
@@ -152,7 +146,7 @@ async def update_command_channel_panel(bot: commands.Bot, guild: discord.Guild) 
     if not perms.send_messages or not perms.embed_links:
         return False, f"Missing Send Messages or Embed Links permissions in #{channel.name}."
 
-    embed = generate_command_directory_embed(bot, guild)
+    embed = await generate_command_directory_embed(bot, guild)
 
     try:
         target_msg = None
@@ -222,7 +216,7 @@ async def prune_stale_diagnostic_reports(channel: discord.TextChannel, bot_user:
 class UtilityBot(commands.Bot):
     def __init__(self):
         super().__init__(
-            command_prefix=commands.when_mentioned_or(*config.COMMAND_PREFIXES),
+            command_prefix=resolve_prefix,
             intents=intents,
             help_command=None
         )
@@ -243,6 +237,9 @@ class UtilityBot(commands.Bot):
             "error": None
         }
 
+    async def refresh_command_panel(self, guild):
+        return await update_command_channel_panel(self, guild)
+
     async def restore_database_from_discord(self):
         self.restore_report = await restore_database(
             self, self.db_path, config.BACKUP_CHANNEL_ID
@@ -250,7 +247,7 @@ class UtilityBot(commands.Bot):
 
     async def setup_hook(self):
         await self.restore_database_from_discord()
-        self.db = await open_database(self.db_path)
+        self.db = await open_database(self.db_path, config.LEGACY_GUILD_ID)
         self.guild_settings = GuildSettings(self.db)
 
         # Dynamic cog loading with duplicate protection
@@ -280,6 +277,14 @@ class UtilityBot(commands.Bot):
             print(f"[SLASH ERROR] Slash command sync failed: {e}", file=sys.stderr)
 
         self.tree.on_error = self.on_tree_error
+        self.tree.interaction_check = self.guild_interaction_check
+        self.add_check(lambda ctx: ctx.guild is not None)
+
+    async def guild_interaction_check(self, interaction):
+        if interaction.guild is None:
+            await interaction.response.send_message("EDITH commands are available in servers only.", ephemeral=True)
+            return False
+        return True
 
     async def on_tree_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
         orig = getattr(error, "original", error)
@@ -311,7 +316,7 @@ class UtilityBot(commands.Bot):
             if err_chan:
                 embed = discord.Embed(
                     title=f"⚠️ Slash Command Error: `/{interaction.command.name if interaction.command else 'Unknown'}`",
-                    description=f"**User:** {interaction.user.mention} (`{interaction.user.id}`)\n**Channel:** {interaction.channel.mention}\n```python\n{err_tb[:1700]}\n```",
+                    description=f"**User:** {interaction.user.mention} (`{interaction.user.id}`)\n**Channel:** {interaction.channel.mention}\n```python\n{type(orig).__name__}\n```",
                     color=discord.Color.red(),
                     timestamp=datetime.now(timezone.utc)
                 )
@@ -321,14 +326,12 @@ class UtilityBot(commands.Bot):
                     pass
 
     async def get_or_create_error_log_channel(self, guild: discord.Guild) -> discord.TextChannel | None:
-        err_id = config.BOT_ERRORS_CHANNEL_ID
-        if err_id:
-            chan = guild.get_channel(err_id)
-            if chan and isinstance(chan, discord.TextChannel):
-                return chan
+        channel = await configured_channel(self, guild, "errors")
+        if channel:
+            return channel
 
         for chan in guild.text_channels:
-            if chan.name in ["bot-errors", "bot-error-logs", "error-logs"]:
+            if chan.name in ["bot-errors", "bot-error-logs", "error-logs", "edith-errors"] and private_log_channel(chan,guild):
                 return chan
 
         backup_cat = discord.utils.get(guild.categories, name="🛠️ BACKUPS & CONTROL")
@@ -369,21 +372,6 @@ class UtilityBot(commands.Bot):
             tests.append(("Database Engine", f"❌ FAIL ({e})"))
             overall_healthy = False
 
-        backup_id = config.BACKUP_CHANNEL_ID
-        if backup_id:
-            b_chan = guild.get_channel(backup_id)
-            if b_chan and isinstance(b_chan, discord.TextChannel):
-                perms = b_chan.permissions_for(guild.me)
-                if perms.send_messages and perms.attach_files:
-                    tests.append(("Cloud Backup Vault", f"✅ PASS (#{b_chan.name})"))
-                else:
-                    tests.append(("Cloud Backup Vault", "⚠️ WARN (Missing Permissions)"))
-                    overall_healthy = False
-            else:
-                tests.append(("Cloud Backup Vault", "⚠️ WARN (Channel not accessible)"))
-        else:
-            tests.append(("Cloud Backup Vault", "⚠️ WARN (BACKUP_CHANNEL_ID unset)"))
-
         director_name = getattr(config, "DIRECTOR_ROLE_NAME", "Director")
         director_role = discord.utils.get(guild.roles, name=director_name)
         if director_role:
@@ -414,16 +402,6 @@ class UtilityBot(commands.Bot):
         for name, result in tests:
             embed.add_field(name=name, value=result, inline=True)
 
-        if self.restore_report["success"]:
-            restore_str = f"Restored `{self.restore_report['filename']}` ({self.restore_report['filesize_kb']} KB)"
-        elif self.restore_report.get("local"):
-            restore_str = "Retained existing local database"
-        elif self.restore_report["is_fresh"]:
-            restore_str = "Initialized clean database"
-        else:
-            restore_str = f"Error: `{self.restore_report.get('error', 'Unknown')}`"
-
-        embed.add_field(name="Storage State", value=restore_str, inline=False)
         embed.set_footer(
             text=f"Project-Edith • Startup Diagnostics | Status: {'ALL SYSTEMS GO' if overall_healthy else 'OPERATING WITH WARNINGS'}"
         )
@@ -459,7 +437,9 @@ class UtilityBot(commands.Bot):
         orig = getattr(error, "original", error)
         if isinstance(orig, commands.CommandNotFound):
             return
-
+        if ctx.guild is None:
+            await ctx.send("EDITH commands are available in servers only.")
+            return
         if isinstance(orig, commands.MissingPermissions):
             await ctx.send("⛔ **Access Denied:** You do not have the required permissions.", delete_after=5)
             return
@@ -475,7 +455,7 @@ class UtilityBot(commands.Bot):
         if err_chan:
             embed = discord.Embed(
                 title=f"⚠️ Command Failure: `.{ctx.command}`",
-                description=f"**User:** {ctx.author.mention} (`{ctx.author.id}`)\n**Channel:** {ctx.channel.mention}\n```python\n{err_tb[:1700]}\n```",
+                description=f"**User:** {ctx.author.mention} (`{ctx.author.id}`)\n**Channel:** {ctx.channel.mention}\n```python\n{type(orig).__name__}\n```",
                 color=discord.Color.red(),
                 timestamp=datetime.now(timezone.utc)
             )
@@ -515,7 +495,7 @@ async def manual_update_panel(ctx: commands.Context):
 
 
 @bot.command(name="sync")
-@commands.has_permissions(administrator=True)
+@commands.is_owner()
 async def instant_sync(ctx: commands.Context):
     """Syncs global slash commands and clears duplicate guild-scoped copies."""
     msg = await ctx.send("⏳ Synchronizing slash commands and updating command roster...")
@@ -540,7 +520,7 @@ async def instant_sync(ctx: commands.Context):
 @bot.command(name="list", aliases=["commands", "help"])
 async def list_commands(ctx: commands.Context):
     """Generates an on-demand command directory embed in the active channel."""
-    embed = generate_command_directory_embed(bot, ctx.guild)
+    embed = await generate_command_directory_embed(bot, ctx.guild)
     await ctx.send(embed=embed)
 
 

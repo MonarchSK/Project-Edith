@@ -4,6 +4,7 @@ from discord import app_commands
 from discord.ext import commands
 from datetime import datetime, timezone
 import config
+from core.routing import configured_channel
 
 
 def is_announcement_authorized(member: discord.Member) -> bool:
@@ -16,14 +17,12 @@ def is_announcement_authorized(member: discord.Member) -> bool:
     return any(r.name.lower() in allowed_roles for r in member.roles)
 
 
-def get_target_channel(guild: discord.Guild, channel: discord.TextChannel = None) -> discord.TextChannel:
-    if channel:
+async def get_target_channel(bot, guild: discord.Guild, channel: discord.TextChannel = None) -> discord.TextChannel:
+    if channel and channel.guild.id == guild.id:
         return channel
-    announcement_id = int(getattr(config, "ANNOUNCEMENT_CHANNEL_ID", 0))
-    if announcement_id:
-        target = guild.get_channel(announcement_id)
-        if target and isinstance(target, discord.TextChannel):
-            return target
+    target = await configured_channel(bot,guild,"announcements")
+    if target:
+        return target
     for name in ["announcements", "updates", "news"]:
         target = discord.utils.get(guild.text_channels, name=name)
         if target:
@@ -203,7 +202,7 @@ class Announcements(commands.Cog):
             await interaction.response.send_message(embed=embed, ephemeral=True)
             return
 
-        destination = get_target_channel(interaction.guild, channel)
+        destination = await get_target_channel(self.bot, interaction.guild, channel)
         await interaction.response.send_modal(AnnouncementModal(target_channel=destination))
 
     @commands.command(name="announce", aliases=["broadcast"])
@@ -216,7 +215,7 @@ class Announcements(commands.Cog):
             await ctx.send("⛔ **Access Denied:** Only Administrators, Directors, and Authority roles may broadcast.", delete_after=5)
             return
 
-        destination = get_target_channel(ctx.guild, channel)
+        destination = await get_target_channel(self.bot, ctx.guild, channel)
         try:
             await ctx.message.delete()
         except Exception:
@@ -246,3 +245,4 @@ class Announcements(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Announcements(bot))
+

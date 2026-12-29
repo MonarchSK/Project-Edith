@@ -13,6 +13,7 @@ from discord.ext import commands, tasks
 from datetime import datetime, timezone
 import imageio_ffmpeg
 import config
+from core.routing import configured_channel, is_command_message
 
 MAX_LEVEL = 50
 MSG_COOLDOWN_SECONDS = 60
@@ -189,6 +190,7 @@ class Leveling(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.msg_cooldowns = {}
+        self.xp_lock = asyncio.Lock()
         self.voice_xp_loop.start()
         self.weekly_report_loop.start()
 
@@ -197,17 +199,8 @@ class Leveling(commands.Cog):
             await self.init_db()
 
     async def init_db(self):
-        await self.bot.db.execute("""
-            CREATE TABLE IF NOT EXISTS levels (
-                user_id INTEGER PRIMARY KEY,
-                user_name TEXT,
-                xp INTEGER DEFAULT 0,
-                level INTEGER DEFAULT 1,
-                messages_count INTEGER DEFAULT 0,
-                voice_minutes INTEGER DEFAULT 0
-            )
-        """)
-        await self.bot.db.commit()
+        # Core migrations own schema creation.
+        return
 
     def cog_unload(self):
         self.voice_xp_loop.cancel()
@@ -287,38 +280,15 @@ class Leveling(commands.Cog):
 
         return awarded_role_names
 
-    async def get_or_create_user(self, user_id: int, username: str) -> dict:
-        await self.init_db()
-        async with self.bot.db.execute(
-            "SELECT user_id, user_name, xp, level, messages_count, voice_minutes FROM levels WHERE user_id = ?",
-            (user_id,)
-        ) as cursor:
-            row = await cursor.fetchone()
-
-        if row:
-            return {
-                "user_id": row[0],
-                "user_name": row[1],
-                "xp": row[2],
-                "level": row[3],
-                "messages_count": row[4],
-                "voice_minutes": row[5]
-            }
-
-        await self.bot.db.execute("""
-            INSERT INTO levels (user_id, user_name, xp, level, messages_count, voice_minutes)
-            VALUES (?, ?, 0, 1, 0, 0)
-        """, (user_id, username))
+    async def get_or_create_user(self, guild_id: int, user_id: int, username: str) -> dict:
+        await self.bot.db.execute("""INSERT OR IGNORE INTO levels
+            (guild_id,user_id,user_name,xp,level,messages_count,voice_minutes)
+            VALUES (?,?,?,0,1,0,0)""", (guild_id,user_id,username))
         await self.bot.db.commit()
-
-        return {
-            "user_id": user_id,
-            "user_name": username,
-            "xp": 0,
-            "level": 1,
-            "messages_count": 0,
-            "voice_minutes": 0
-        }
+        async with self.bot.db.execute("""SELECT user_id,user_name,xp,level,messages_count,voice_minutes
+            FROM levels WHERE guild_id=? AND user_id=?""", (guild_id,user_id)) as cursor:
+            row = await cursor.fetchone()
+        return dict(zip(("user_id","user_name","xp","level","messages_count","voice_minutes"),row))
 
     async def add_xp(self, user: discord.Member, amount: int, reason: str = "Activity", channel: discord.TextChannel = None):
         if user.bot or not isinstance(user, discord.Member):
@@ -328,34 +298,35 @@ class Leveling(commands.Cog):
         if is_server_booster(user):
             final_xp = math.ceil(amount * BOOSTER_XP_MULTIPLIER)
 
-        data = await self.get_or_create_user(user.id, user.display_name)
-        if data["level"] >= MAX_LEVEL:
-            return
+        async with self.xp_lock:
+            data = await self.get_or_create_user(user.guild.id, user.id, user.display_name)
+            if data["level"] >= MAX_LEVEL:
+                return
 
-        new_xp = data["xp"] + final_xp
-        current_level = data["level"]
-        old_level = current_level
-        leveled_up = False
+            new_xp = data["xp"] + final_xp
+            current_level = data["level"]
+            old_level = current_level
+            leveled_up = False
 
-        while current_level < MAX_LEVEL:
-            needed = calculate_xp_for_level(current_level)
-            if new_xp >= needed:
-                new_xp -= needed
-                current_level += 1
-                leveled_up = True
-            else:
-                break
+            while current_level < MAX_LEVEL:
+                needed = calculate_xp_for_level(current_level)
+                if new_xp >= needed:
+                    new_xp -= needed
+                    current_level += 1
+                    leveled_up = True
+                else:
+                    break
 
-        if current_level >= MAX_LEVEL:
-            current_level = MAX_LEVEL
-            new_xp = calculate_xp_for_level(MAX_LEVEL)
+            if current_level >= MAX_LEVEL:
+                current_level = MAX_LEVEL
+                new_xp = calculate_xp_for_level(MAX_LEVEL)
 
-        await self.bot.db.execute("""
-            UPDATE levels
-            SET xp = ?, level = ?, user_name = ?
-            WHERE user_id = ?
-        """, (new_xp, current_level, user.display_name, user.id))
-        await self.bot.db.commit()
+            await self.bot.db.execute("""
+                UPDATE levels
+                SET xp = ?, level = ?, user_name = ?
+                WHERE guild_id = ? AND user_id = ?
+            """, (new_xp, current_level, user.display_name, user.guild.id, user.id))
+            await self.bot.db.commit()
 
         backup_cog = self.bot.get_cog("DiscordMemoryBackup")
         if backup_cog and hasattr(backup_cog, "mark_dirty"):
@@ -364,17 +335,8 @@ class Leveling(commands.Cog):
         if leveled_up:
             new_roles_awarded = await self._assign_milestone_roles(user, current_level)
 
-            target_chan = None
-            announcement_id = int(getattr(config, "ANNOUNCEMENT_CHANNEL_ID", 0))
-            if announcement_id and announcement_id != 0:
-                target_chan = self.bot.get_channel(announcement_id)
-                if not target_chan:
-                    try:
-                        target_chan = await self.bot.fetch_channel(announcement_id)
-                    except Exception:
-                        target_chan = None
-
-            if not target_chan:
+            target_chan = await configured_channel(self.bot, user.guild, "announcements")
+            if not target_chan and channel and channel.guild.id == user.guild.id:
                 target_chan = channel
 
             if target_chan:
@@ -463,9 +425,9 @@ class Leveling(commands.Cog):
         await self.init_db()
         async with self.bot.db.execute("""
             SELECT user_id, user_name, level, xp, messages_count, voice_minutes
-            FROM levels
+            FROM levels WHERE guild_id=?
             ORDER BY level DESC, xp DESC
-        """) as cursor:
+        """, (guild.id,)) as cursor:
             all_records = await cursor.fetchall()
 
         total_members = len(all_records)
@@ -515,12 +477,8 @@ class Leveling(commands.Cog):
     async def weekly_report_loop(self):
         now = datetime.now(timezone.utc)
         if now.weekday() == 6 and now.hour == 0:
-            announcement_id = int(getattr(config, "ANNOUNCEMENT_CHANNEL_ID", 0))
-            if not announcement_id:
-                return
-
             for guild in self.bot.guilds:
-                channel = guild.get_channel(announcement_id)
+                channel = await configured_channel(self.bot, guild, "announcements")
                 if channel:
                     embed = await self.generate_weekly_report_embed(guild)
                     try:
@@ -550,26 +508,26 @@ class Leveling(commands.Cog):
         if message.author.bot or not message.guild:
             return
 
-        if message.content.startswith((*config.COMMAND_PREFIXES, "!", "/")):
+        if await is_command_message(self.bot, message):
             return
 
         if not is_mod_exempt(message.author) and has_emoji_spam(message.content):
             return
 
         now = time.time()
-        last_time = self.msg_cooldowns.get(message.author.id, 0)
+        last_time = self.msg_cooldowns.get((message.guild.id, message.author.id), 0)
         if now - last_time < MSG_COOLDOWN_SECONDS:
             return
 
-        self.msg_cooldowns[message.author.id] = now
+        self.msg_cooldowns[(message.guild.id, message.author.id)] = now
         base_xp = random.randint(MSG_XP_MIN, MSG_XP_MAX)
 
         await self.init_db()
         await self.bot.db.execute("""
-            INSERT INTO levels (user_id, user_name, xp, level, messages_count, voice_minutes)
-            VALUES (?, ?, 0, 1, 1, 0)
-            ON CONFLICT(user_id) DO UPDATE SET messages_count = messages_count + 1
-        """, (message.author.id, message.author.display_name))
+            INSERT INTO levels (guild_id,user_id, user_name, xp, level, messages_count, voice_minutes)
+            VALUES (?, ?, ?, 0, 1, 1, 0)
+            ON CONFLICT(guild_id,user_id) DO UPDATE SET messages_count = messages_count + 1
+        """, (message.guild.id, message.author.id, message.author.display_name))
         await self.bot.db.commit()
 
         await self.add_xp(message.author, base_xp, reason="Message XP", channel=message.channel)
@@ -593,10 +551,10 @@ class Leveling(commands.Cog):
                         continue
 
                     await self.bot.db.execute("""
-                        INSERT INTO levels (user_id, user_name, xp, level, messages_count, voice_minutes)
-                        VALUES (?, ?, 0, 1, 0, 1)
-                        ON CONFLICT(user_id) DO UPDATE SET voice_minutes = voice_minutes + 1
-                    """, (member.id, member.display_name))
+                        INSERT INTO levels (guild_id,user_id, user_name, xp, level, messages_count, voice_minutes)
+                        VALUES (?, ?, ?, 0, 1, 0, 1)
+                        ON CONFLICT(guild_id,user_id) DO UPDATE SET voice_minutes = voice_minutes + 1
+                    """, (member.guild.id, member.id, member.display_name))
                     await self.bot.db.commit()
 
                     await self.add_xp(member, VOICE_XP_PER_MINUTE, reason="Voice Channel XP")
@@ -606,11 +564,11 @@ class Leveling(commands.Cog):
         await self.bot.wait_until_ready()
 
     async def _build_rank_embed(self, target: discord.Member) -> discord.Embed:
-        data = await self.get_or_create_user(target.id, target.display_name)
+        data = await self.get_or_create_user(target.guild.id, target.id, target.display_name)
         needed = calculate_xp_for_level(data["level"])
         bar = get_progress_bar(data["xp"], needed)
 
-        async with self.bot.db.execute("SELECT user_id FROM levels ORDER BY level DESC, xp DESC") as cursor:
+        async with self.bot.db.execute("SELECT user_id FROM levels WHERE guild_id=? ORDER BY level DESC, xp DESC, user_id", (target.guild.id,)) as cursor:
             all_users = await cursor.fetchall()
 
         rank_pos = 1
@@ -689,13 +647,14 @@ class Leveling(commands.Cog):
             await ctx.send(f"❌ Level must be between 1 and {MAX_LEVEL}.")
             return
 
-        await self.get_or_create_user(member.id, member.display_name)
-        await self.bot.db.execute("""
-            UPDATE levels
-            SET level = ?, xp = 0
-            WHERE user_id = ?
-        """, (target_level, member.id))
-        await self.bot.db.commit()
+        async with self.xp_lock:
+            await self.get_or_create_user(member.guild.id, member.id, member.display_name)
+            await self.bot.db.execute("""
+                UPDATE levels
+                SET level = ?, xp = 0
+                WHERE guild_id = ? AND user_id = ?
+            """, (target_level, member.guild.id, member.id))
+            await self.bot.db.commit()
 
         awarded = await self._assign_milestone_roles(member, target_level)
         msg = f"✅ Set {member.mention}'s rank to **Level {target_level}**."
@@ -711,13 +670,14 @@ class Leveling(commands.Cog):
             await interaction.response.send_message(f"❌ Level must be between 1 and {MAX_LEVEL}.", ephemeral=True)
             return
 
-        await self.get_or_create_user(member.id, member.display_name)
-        await self.bot.db.execute("""
-            UPDATE levels
-            SET level = ?, xp = 0
-            WHERE user_id = ?
-        """, (target_level, member.id))
-        await self.bot.db.commit()
+        async with self.xp_lock:
+            await self.get_or_create_user(member.guild.id, member.id, member.display_name)
+            await self.bot.db.execute("""
+                UPDATE levels
+                SET level = ?, xp = 0
+                WHERE guild_id = ? AND user_id = ?
+            """, (target_level, member.guild.id, member.id))
+            await self.bot.db.commit()
 
         awarded = await self._assign_milestone_roles(member, target_level)
         msg = f"✅ Set {member.mention}'s rank to **Level {target_level}**."

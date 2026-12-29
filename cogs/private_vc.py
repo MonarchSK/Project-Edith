@@ -266,7 +266,7 @@ class StaffTargetVCSelect(discord.ui.ChannelSelect):
             await interaction.response.send_message("❌ Voice channel not found.", ephemeral=True)
             return
 
-        owner_id = await self.cog.get_vc_owner(vc.id)
+        owner_id = await self.cog.get_vc_owner(vc.guild.id,vc.id)
         if not owner_id:
             await interaction.response.send_message("❌ That channel is not a tracked Private VC.", ephemeral=True)
             return
@@ -379,7 +379,7 @@ class PrivateVCPanelView(discord.ui.View):
         # 1. If the user is an Authority/Director/Admin currently sitting inside a tracked Private VC, delete that VC
         if is_vc_authority(interaction.user) and interaction.user.voice and interaction.user.voice.channel:
             current_vc = interaction.user.voice.channel
-            if await self.cog.get_vc_owner(current_vc.id):
+            if await self.cog.get_vc_owner(current_vc.guild.id,current_vc.id):
                 await interaction.response.defer(ephemeral=True)
                 await self.cog.delete_private_vc(current_vc, reason=f"Deleted by {interaction.user.name}")
                 await interaction.followup.send(f"🗑️ Private VC **`{current_vc.name}`** deleted.", ephemeral=True)
@@ -441,11 +441,11 @@ class PrivateVC(commands.Cog):
         """, (channel_id, guild_id, owner_id, now))
         await self.bot.db.commit()
 
-    async def get_vc_owner(self, channel_id: int) -> int | None:
+    async def get_vc_owner(self, guild_id: int, channel_id: int) -> int | None:
         if not hasattr(self.bot, "db") or not self.bot.db:
             return None
         await self.init_db()
-        async with self.bot.db.execute("SELECT owner_id FROM private_vcs WHERE channel_id = ?", (channel_id,)) as cur:
+        async with self.bot.db.execute("SELECT owner_id FROM private_vcs WHERE guild_id=? AND channel_id = ?", (guild_id,channel_id,)) as cur:
             row = await cur.fetchone()
             return row[0] if row else None
 
@@ -464,13 +464,13 @@ class PrivateVC(commands.Cog):
             if vc and isinstance(vc, discord.VoiceChannel):
                 return vc
             else:
-                await self.bot.db.execute("DELETE FROM private_vcs WHERE channel_id = ?", (cid,))
+                await self.bot.db.execute("DELETE FROM private_vcs WHERE guild_id=? AND channel_id = ?", (guild.id,cid,))
         await self.bot.db.commit()
         return None
 
     async def delete_private_vc(self, vc: discord.VoiceChannel, reason: str = "Private VC empty"):
         if hasattr(self.bot, "db") and self.bot.db:
-            await self.bot.db.execute("DELETE FROM private_vcs WHERE channel_id = ?", (vc.id,))
+            await self.bot.db.execute("DELETE FROM private_vcs WHERE guild_id=? AND channel_id = ?", (vc.guild.id,vc.id,))
             await self.bot.db.commit()
         try:
             await vc.delete(reason=reason)
@@ -503,7 +503,7 @@ class PrivateVC(commands.Cog):
                 continue
             vc = guild.get_channel(cid)
             if not vc or not isinstance(vc, discord.VoiceChannel):
-                await self.bot.db.execute("DELETE FROM private_vcs WHERE channel_id = ?", (cid,))
+                await self.bot.db.execute("DELETE FROM private_vcs WHERE guild_id=? AND channel_id = ?", (guild.id,cid,))
                 await self.bot.db.commit()
             else:
                 human_members = [m for m in vc.members if not m.bot]
@@ -514,7 +514,7 @@ class PrivateVC(commands.Cog):
     async def on_voice_state_update(self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
         # Trigger when a user leaves or moves out of a voice channel
         if before.channel and before.channel != after.channel:
-            owner_id = await self.get_vc_owner(before.channel.id)
+            owner_id = await self.get_vc_owner(member.guild.id,before.channel.id)
             if owner_id is not None:
                 human_members = [m for m in before.channel.members if not m.bot]
                 if len(human_members) == 0:
@@ -623,3 +623,4 @@ class PrivateVC(commands.Cog):
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(PrivateVC(bot))
+

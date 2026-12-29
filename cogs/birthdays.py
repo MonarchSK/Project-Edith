@@ -4,6 +4,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 import config
+from core.routing import configured_channel
 
 RANDOM_BIRTHDAY_WISHES = [
     "Wishing you a year filled with happiness, health, and endless success! Have an amazing birthday! 🎂🎉",
@@ -78,7 +79,7 @@ class CleanBirthdayModal(discord.ui.Modal, title="Register Your Birthday"):
 
         user_name = interaction.user.display_name
         try:
-            await self.cog.save_birthday(interaction.user.id, user_name, d, m)
+            await self.cog.save_birthday(interaction.guild_id, interaction.user.id, user_name, d, m)
             days_left = get_days_until(d, m)
             countdown_text = "🎉 **Your birthday is TODAY!**" if days_left == 0 else f"**{days_left}** days remaining"
 
@@ -138,7 +139,7 @@ class MasterSetModal(discord.ui.Modal):
             return
 
         try:
-            await self.cog.save_birthday(self.target_member.id, self.target_member.display_name, d, m)
+            await self.cog.save_birthday(interaction.guild_id, self.target_member.id, self.target_member.display_name, d, m)
             days_left = get_days_until(d, m)
 
             await interaction.followup.send(
@@ -188,7 +189,7 @@ class DirectorTriggerSelect(discord.ui.UserSelect):
         try:
             selected_user = self.values[0]
             member = interaction.guild.get_member(selected_user.id) or selected_user
-            success, err_msg = await self.cog.dispatch_birthday_announcement(member.id, member.display_name)
+            success, err_msg = await self.cog.dispatch_birthday_announcement(member.guild, member.id, member.display_name)
             if success:
                 await interaction.followup.send(f"🎉 Successfully triggered birthday announcement for {member.mention}!", ephemeral=True)
             else:
@@ -249,17 +250,9 @@ class CleanBirthdayView(discord.ui.View):
                 await interaction.followup.send("⚠️ Database connection is still initializing. Please try again.", ephemeral=True)
                 return
 
-            await self.cog.bot.db.execute("""
-                CREATE TABLE IF NOT EXISTS birthdays (
-                    user_id INTEGER PRIMARY KEY,
-                    user_name TEXT,
-                    day INTEGER NOT NULL,
-                    month INTEGER NOT NULL
-                )
-            """)
             await self.cog.bot.db.commit()
 
-            async with self.cog.bot.db.execute("SELECT user_id, user_name, day, month FROM birthdays") as cursor:
+            async with self.cog.bot.db.execute("SELECT user_id, user_name, day, month FROM birthdays WHERE guild_id=?", (interaction.guild_id,)) as cursor:
                 records = await cursor.fetchall()
 
             if not records:
@@ -358,39 +351,24 @@ class Birthdays(commands.Cog):
         if backup_cog and hasattr(backup_cog, "mark_dirty"):
             backup_cog.mark_dirty(reason=f"Birthday saved for {trigger_user}")
 
-    async def save_birthday(self, user_id: int, user_name: str, day: int, month: int):
-        await self.bot.db.execute("""
-            CREATE TABLE IF NOT EXISTS birthdays (
-                user_id INTEGER PRIMARY KEY,
-                user_name TEXT,
-                day INTEGER NOT NULL,
-                month INTEGER NOT NULL
-            )
-        """)
+    async def save_birthday(self, guild_id: int, user_id: int, user_name: str, day: int, month: int):
 
         await self.bot.db.execute("""
-            INSERT INTO birthdays (user_id, user_name, day, month)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET
+            INSERT INTO birthdays (guild_id,user_id, user_name, day, month)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id,user_id) DO UPDATE SET
                 user_name = excluded.user_name,
                 day = excluded.day,
                 month = excluded.month
-        """, (user_id, user_name, day, month))
+        """, (guild_id,user_id, user_name, day, month))
         await self.bot.db.commit()
 
         self.trigger_auto_backup(user_name)
 
-    async def dispatch_birthday_announcement(self, user_id: int, user_name: str) -> tuple[bool, str]:
-        channel_id = getattr(config, "ANNOUNCEMENT_CHANNEL_ID", None)
-        if not channel_id:
-            return False, "ANNOUNCEMENT_CHANNEL_ID is not configured in config.py"
-
-        channel = self.bot.get_channel(channel_id)
+    async def dispatch_birthday_announcement(self, guild, user_id: int, user_name: str) -> tuple[bool, str]:
+        channel = await configured_channel(self.bot, guild, "announcements")
         if not channel:
-            try:
-                channel = await self.bot.fetch_channel(channel_id)
-            except Exception as e:
-                return False, f"Could not locate announcement channel: {e}"
+            return False, "Configure an announcement channel for this server first."
 
         random_wish = random.choice(RANDOM_BIRTHDAY_WISHES)
         embed = discord.Embed(
@@ -409,7 +387,7 @@ class Birthdays(commands.Cog):
         except Exception as e:
             return False, f"Failed to send message: {e}"
 
-    async def create_panel_embed(self) -> discord.Embed:
+    async def create_panel_embed(self, guild) -> discord.Embed:
         embed = discord.Embed(
             title="🎂 Register your birthday",
             description="Select an option below to register your birthday or view the full list with countdowns.",
@@ -420,7 +398,7 @@ class Birthdays(commands.Cog):
 
         roster_lines = []
         try:
-            async with self.bot.db.execute("SELECT user_id, user_name, day, month FROM birthdays") as cursor:
+            async with self.bot.db.execute("SELECT user_id, user_name, day, month FROM birthdays WHERE guild_id=?", (guild.id,)) as cursor:
                 records = await cursor.fetchall()
                 if records:
                     enriched = []
@@ -453,14 +431,16 @@ class Birthdays(commands.Cog):
             return
 
         async with self.bot.db.execute(
-            "SELECT user_id, user_name FROM birthdays WHERE day = ? AND month = ?",
+            "SELECT guild_id,user_id, user_name FROM birthdays WHERE day = ? AND month = ?",
             (now.day, now.month)
         ) as cursor:
             celebrants = await cursor.fetchall()
 
         if celebrants:
-            for uid, name in celebrants:
-                await self.dispatch_birthday_announcement(uid, name)
+            for guild_id,uid,name in celebrants:
+                guild = self.bot.get_guild(guild_id)
+                if guild and guild.get_member(uid):
+                    await self.dispatch_birthday_announcement(guild,uid,name)
             self.last_announced_day = today_key
 
     @check_birthdays.before_loop
@@ -471,7 +451,7 @@ class Birthdays(commands.Cog):
     @commands.has_permissions(administrator=True)
     async def prefix_manual_trigger(self, ctx: commands.Context, member: discord.Member):
         """Manually trigger a birthday announcement: .trigger_birthday @User"""
-        success, err = await self.dispatch_birthday_announcement(member.id, member.display_name)
+        success, err = await self.dispatch_birthday_announcement(member.guild, member.id, member.display_name)
         if success:
             await ctx.send(f"✅ Successfully triggered birthday announcement for {member.mention}.")
         else:
@@ -482,7 +462,7 @@ class Birthdays(commands.Cog):
     @app_commands.checks.has_permissions(administrator=True)
     async def slash_manual_trigger(self, interaction: discord.Interaction, member: discord.Member):
         await interaction.response.defer(ephemeral=True)
-        success, err = await self.dispatch_birthday_announcement(member.id, member.display_name)
+        success, err = await self.dispatch_birthday_announcement(member.guild, member.id, member.display_name)
         if success:
             await interaction.followup.send(f"✅ Successfully triggered birthday announcement for {member.mention}!", ephemeral=True)
         else:
@@ -491,7 +471,7 @@ class Birthdays(commands.Cog):
     @commands.command(name="birthday_panel")
     @commands.has_permissions(administrator=True)
     async def prefix_panel(self, ctx: commands.Context):
-        embed = await self.create_panel_embed()
+        embed = await self.create_panel_embed(ctx.guild)
         try:
             await ctx.message.delete()
         except Exception:
@@ -501,10 +481,11 @@ class Birthdays(commands.Cog):
     @app_commands.command(name="birthday_panel", description="Deploy the clean Birthday Panel.")
     @app_commands.checks.has_permissions(administrator=True)
     async def slash_panel(self, interaction: discord.Interaction):
-        embed = await self.create_panel_embed()
+        embed = await self.create_panel_embed(interaction.guild)
         await interaction.channel.send(embed=embed, view=self.active_view)
         await interaction.response.send_message("Birthday panel deployed.", ephemeral=True)
 
 
 async def setup(bot):
     await bot.add_cog(Birthdays(bot))
+

@@ -9,8 +9,9 @@ import sqlite3
 import tempfile
 
 from core.schema import BASE_SCHEMA
+from core.guild_migration import migrate_guild_schema
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 LEGACY_TABLES = frozenset({
     "birthdays", "confessions", "levels", "bump_status", "revive_status",
     "warnings", "afk_users", "tickets", "private_vcs",
@@ -35,7 +36,7 @@ def validate_database(path: str | Path) -> None:
             raise ValueError("Database contains no recognized EDITH tables")
 
 
-def initialize_database(path: str | Path) -> None:
+def initialize_database(path: str | Path, legacy_guild_id: int = 0) -> None:
     """Upgrade additively in one transaction; retain all existing rows and IDs."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,6 +62,7 @@ def initialize_database(path: str | Path) -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_warnings_guild_user ON warnings(guild_id, user_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tickets_guild_user ON tickets(guild_id, user_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_private_vcs_guild_owner ON private_vcs(guild_id, owner_id)")
+            migrate_guild_schema(conn, version, legacy_guild_id)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             conn.commit()
         except BaseException:
@@ -86,11 +88,11 @@ def create_snapshot(path: str | Path) -> str:
         raise
 
 
-async def open_database(path: str | Path):
+async def open_database(path: str | Path, legacy_guild_id: int = 0):
     """Prepare the legacy-compatible database before the cogs receive it."""
     import aiosqlite
 
-    await asyncio.to_thread(initialize_database, path)
+    await asyncio.to_thread(initialize_database, path, legacy_guild_id)
     db = await aiosqlite.connect(path, timeout=30)
     try:
         await db.execute("PRAGMA busy_timeout=30000")

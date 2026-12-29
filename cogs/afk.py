@@ -6,6 +6,7 @@ from discord import app_commands
 from discord.ext import commands
 from datetime import datetime, timezone
 import config
+from core.routing import is_command_message
 
 DEFAULT_AFK_PRESETS = [
     "Busy studying & cramming for exams 📚",
@@ -34,21 +35,7 @@ class AFK(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         # Maps user_id -> timestamp when AFK was registered
-        self.recently_set_timestamps: dict[int, float] = {}
-
-    async def cog_load(self):
-        """Ensures the afk table exists upon cog initialization."""
-        if hasattr(self.bot, "db") and self.bot.db:
-            await self.bot.db.execute("""
-                CREATE TABLE IF NOT EXISTS afk_users (
-                    user_id INTEGER PRIMARY KEY,
-                    guild_id INTEGER NOT NULL,
-                    reason TEXT NOT NULL,
-                    timestamp INTEGER NOT NULL,
-                    original_nickname TEXT
-                )
-            """)
-            await self.bot.db.commit()
+        self.recently_set_timestamps: dict[tuple[int,int], float] = {}
 
     async def set_user_afk(self, guild: discord.Guild, member: discord.Member, reason: str) -> discord.Embed:
         now = int(time.time())
@@ -56,18 +43,9 @@ class AFK(commands.Cog):
 
         if hasattr(self.bot, "db") and self.bot.db:
             await self.bot.db.execute("""
-                CREATE TABLE IF NOT EXISTS afk_users (
-                    user_id INTEGER PRIMARY KEY,
-                    guild_id INTEGER NOT NULL,
-                    reason TEXT NOT NULL,
-                    timestamp INTEGER NOT NULL,
-                    original_nickname TEXT
-                )
-            """)
-            await self.bot.db.execute("""
                 INSERT INTO afk_users (user_id, guild_id, reason, timestamp, original_nickname)
                 VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(user_id) DO UPDATE SET
+                ON CONFLICT(guild_id,user_id) DO UPDATE SET
                     guild_id = excluded.guild_id,
                     reason = excluded.reason,
                     timestamp = excluded.timestamp,
@@ -75,7 +53,7 @@ class AFK(commands.Cog):
             """, (member.id, guild.id, reason, now, original_nick))
             await self.bot.db.commit()
 
-        self.recently_set_timestamps[member.id] = time.time()
+        self.recently_set_timestamps[(guild.id, member.id)] = time.time()
 
         backup_cog = self.bot.get_cog("DiscordMemoryBackup")
         if backup_cog and hasattr(backup_cog, "mark_dirty"):
@@ -144,30 +122,30 @@ class AFK(commands.Cog):
             return
 
         # Block bot prefix commands from clearing or triggering AFK notifications
-        if message.content.startswith((*config.COMMAND_PREFIXES, "!", "/")):
+        if await is_command_message(self.bot, message):
             return
 
         if not hasattr(self.bot, "db") or not self.bot.db:
             return
 
         # 1. Clear AFK status when the user speaks in chat
-        cooldown_timestamp = self.recently_set_timestamps.get(message.author.id, 0)
+        cooldown_timestamp = self.recently_set_timestamps.get((message.guild.id,message.author.id), 0)
         is_in_grace_period = (time.time() - cooldown_timestamp) < AFK_ACTIVATION_COOLDOWN_SECONDS
 
         if not is_in_grace_period:
             async with self.bot.db.execute(
-                "SELECT reason, timestamp, original_nickname FROM afk_users WHERE user_id = ?",
-                (message.author.id,)
+                "SELECT reason, timestamp, original_nickname FROM afk_users WHERE guild_id = ? AND user_id = ?",
+                (message.guild.id,message.author.id,)
             ) as cur:
                 afk_record = await cur.fetchone()
 
             if afk_record:
                 _, afk_time, original_nick = afk_record
-                await self.bot.db.execute("DELETE FROM afk_users WHERE user_id = ?", (message.author.id,))
+                await self.bot.db.execute("DELETE FROM afk_users WHERE guild_id = ? AND user_id = ?", (message.guild.id,message.author.id,))
                 await self.bot.db.commit()
 
-                if message.author.id in self.recently_set_timestamps:
-                    del self.recently_set_timestamps[message.author.id]
+                if (message.guild.id,message.author.id) in self.recently_set_timestamps:
+                    del self.recently_set_timestamps[(message.guild.id,message.author.id)]
 
                 try:
                     target_nick = original_nick
@@ -201,8 +179,8 @@ class AFK(commands.Cog):
                 handled_mentions.add(mentioned.id)
 
                 async with self.bot.db.execute(
-                    "SELECT reason, timestamp FROM afk_users WHERE user_id = ?",
-                    (mentioned.id,)
+                    "SELECT reason, timestamp FROM afk_users WHERE guild_id = ? AND user_id = ?",
+                    (message.guild.id,mentioned.id,)
                 ) as cur:
                     target_afk = await cur.fetchone()
 

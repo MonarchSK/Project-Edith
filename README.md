@@ -1,29 +1,46 @@
 # Project EDITH — 2.0 development
 
-Phase 1 is a compatibility-first core and SQLite upgrade. **This branch is not yet suitable for public multi-server deployment.** Existing levels, AFK records, birthdays and some channel routing are still global; Phase 2 will migrate and integrate server isolation.
+Phase 2 adds guild-isolated activity data, per-server settings and routing. **Keep this branch in private testing until Phase 3 permission and security hardening is complete.**
 
 ## Local setup
 
-Use Python 3.10+ (the tests were run on Python 3.12).
+Python 3.10+ and SQLite 3.35+ (tested on Python 3.12).
 
-1. Install dependencies: `python -m pip install -r requirements.txt`
-2. Copy `.env.example` to `.env` and configure the existing bot token and channel IDs. Never commit credentials or database files.
+1. Install dependencies: `python -m pip install -r requirements.txt`.
+2. Copy `.env.example` to `.env` and configure a private test bot token.
 3. Run `python -m unittest discover -s tests -v` (offline tests with mocked Discord sync).
-4. Run `python main.py` only in a private test environment using a test bot token.
+4. Run `python main.py` only in a private test environment. Do not run concurrent instances sharing one database.
 
-## Database safety
+## Existing data migration — IMPORTANT
 
-* A valid local database takes precedence over remote backups. The local file is never automatically overwritten.
-* If the local database is missing, the bot searches the most recent 100 messages in the configured backup channel for SQLite files uploaded by that same bot account. Invalid SQLite candidates are skipped. A valid snapshot is installed atomically without overwriting any existing file.
-* If the configured vault is inaccessible or contains only invalid trusted snapshots, startup stops rather than creating a replacement empty database. A new database is allowed when no configured backup exists, or the scanned history contains no trusted snapshots and is shorter than the recovery window.
-* An invalid local database or missing main database with SQLite sidecars requires manual recovery. Preserve the main file and sidecars before attempting recovery.
-* Migration version 1 retains legacy tables and data, adds guild settings and lookup indexes, and upgrades the older bump table if needed. Existing commands still use their legacy tables.
-* Backups use SQLite's online backup API to include committed WAL data. Backups contain member data; keep the vault private and restricted to the appropriate operators.
+Before first startup with schema v2, stop the previous process and make a verified database snapshot, including committed WAL changes. Set `LEGACY_GUILD_ID` to the **original server's** Discord guild ID in your deployment environment. The operator, not a server administrator, sets this value.
 
-Before upgrading a deployed instance, stop the old process and make a separate verified SQLite snapshot (including committed WAL changes). Keep the original database and use a test bot for the first startup. Do not run two bot instances using the same database or token. If recovery is required, copy a verified snapshot into a new location while the bot is stopped and set `DB_PATH` accordingly.
+The pre-v2 levels, birthdays and confessions have no reliable guild ID; the migration maps all such legacy records to the explicitly configured original guild. It preserves their original XP, level, birthdays, confession IDs and content. If this variable is unset (0), the migration preserves those rows in private database archive tables without exposing them to any guild. Setting it later will import them in one transaction, but a conflicting new row causes rollback rather than silent overwriting. Set it before members accrue new records in the destination server. Once imported, a different ID is rejected. Archive tables are retained for recovery and are never queried by server commands. Existing AFK, warning, ticket, voice-channel, bump and revive records retain their recorded guild IDs. Invalid legacy AFK rows, if any, remain archived.
 
-The global prefix remains compatible with `.` and `;`; `BOT_PREFIX` may add another prefix. Per-server settings storage is available but is not wired into command routing yet.
+No legacy record is copied to a newly joined server. Database version 2 is not compatible with the version 1 application; use the preserved pre-upgrade snapshot to roll back.
 
-## Phase 1 scope
+## Per-server settings
 
-Core schema, recovery, snapshot generation, environment configuration, settings storage, and offline tests. Public guild isolation, permissions hardening, the new UI, AutoMod, giveaways, dashboard and AI are planned for subsequent phases.
+A server administrator can use `.serverconfig` or `/serverconfig` to view settings. Example prefix commands:
+
+* `.serverconfig prefix !` — adds a server-specific prefix; the original global prefixes remain available.
+* `.serverconfig announcements #announcements`
+* `.serverconfig confessions #confessions`
+* `.serverconfig ticket_logs #private-ticket-logs`
+* `.serverconfig ticket_category CATEGORY_ID`
+* `.serverconfig audit #private-audit-logs`
+* `.serverconfig errors #private-bot-errors`
+* `.serverconfig welcome #welcome`
+* `.serverconfig commands #bot-commands`
+
+Use `off` to clear an explicitly assigned channel (some existing features still use their local automatic fallback); `prefix off` restores original prefixes. Only channels belonging to the current guild are accepted. Log channels must not be visible to the default role. Legacy environment channel IDs only resolve within the guild which actually contains that channel. `setup_layout` configures the local server, never the global backup vault.
+
+## Database and backup safety
+
+A valid existing local database is never overwritten automatically. With missing local storage, the bot searches the configured backup channel for same-bot SQLite snapshots and validates them before atomic recovery; inaccessible or corrupt trusted backups fail closed. Invalid local files and orphaned sidecars require manual recovery.
+
+The shared SQLite database contains multiple servers' private data, including archive tables. Never configure an ordinary community server as its backup destination. New Discord backup uploads require BOTH `BACKUP_CHANNEL_ID` and `OPERATOR_BACKUP_GUILD_ID` to point to a dedicated, operator-controlled, private vault; the default role must not be able to view the channel. All members/roles that can read the vault, including its administrators, must be trusted operators. If unset, shared uploads are disabled; use persistent local storage plus operator-managed backups. The older configured backup channel can still be used for initial recovery. Only the bot owner can manually run the global backup or global sync commands. A server admin cannot change operator vault configuration.
+
+## Remaining work
+
+Phase 3 will harden existing role assignment, moderation, tickets and other permissions. The dashboard, advanced AutoMod, giveaway system, AI assistant and UI redesign are still planned. Existing commands are retained; some operator-only capabilities have intentionally stricter access. Live Discord permissions, migration on production data, scalability and command behavior must be validated with a private test bot before public deployment.

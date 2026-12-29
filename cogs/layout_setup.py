@@ -1,13 +1,11 @@
-import os
 import discord
 from discord import app_commands
 from discord.ext import commands
 import config
-from main import update_command_channel_panel
 
-CATEGORY_NAME = "🛠️ BACKUPS & CONTROL"
-MEMORY_CHANNEL_NAME = "bot-memory"
-ERROR_CHANNEL_NAME = "bot-errors"
+
+CATEGORY_NAME = "EDITH CONTROL"
+ERROR_CHANNEL_NAME = "edith-errors"
 COMMANDS_CHANNEL_NAME = "bot-commands"
 
 
@@ -72,14 +70,8 @@ class LayoutSetup(commands.Cog):
         category = discord.utils.get(guild.categories, name=CATEGORY_NAME)
         if not category:
             category = await guild.create_category(name=CATEGORY_NAME, overwrites=private_overwrites)
-        else:
-            try:
-                await category.edit(overwrites=private_overwrites)
-            except discord.Forbidden:
-                pass
-
         async def get_or_create_channel(name: str, topic: str, chan_overwrites: dict) -> discord.TextChannel:
-            chan = discord.utils.get(category.text_channels, name=name) or discord.utils.get(guild.text_channels, name=name)
+            chan = discord.utils.get(category.text_channels, name=name)
             if not chan:
                 chan = await guild.create_text_channel(
                     name=name,
@@ -87,18 +79,8 @@ class LayoutSetup(commands.Cog):
                     topic=topic,
                     overwrites=chan_overwrites
                 )
-            else:
-                try:
-                    await chan.edit(category=category, overwrites=chan_overwrites)
-                except discord.Forbidden:
-                    pass
             return chan
 
-        memory_chan = await get_or_create_channel(
-            MEMORY_CHANNEL_NAME,
-            "Automated SQLite backups and restore records.",
-            private_overwrites
-        )
         error_chan = await get_or_create_channel(
             ERROR_CHANNEL_NAME,
             "Real-time exception logs & tracebacks.",
@@ -110,18 +92,13 @@ class LayoutSetup(commands.Cog):
             public_commands_overwrites
         )
 
-        # Synchronize configuration across both module namespace and environment
-        config.BACKUP_CHANNEL_ID = memory_chan.id
-        config.BOT_ERRORS_CHANNEL_ID = error_chan.id
-        config.COMMANDS_CHANNEL_ID = commands_chan.id
-        os.environ["BACKUP_CHANNEL_ID"] = str(memory_chan.id)
-        os.environ["BOT_ERRORS_CHANNEL_ID"] = str(error_chan.id)
-        os.environ["COMMANDS_CHANNEL_ID"] = str(commands_chan.id)
-
-        await update_command_channel_panel(self.bot, guild)
+        if error_chan.id == config.BACKUP_CHANNEL_ID or commands_chan.id == config.BACKUP_CHANNEL_ID:
+            raise RuntimeError("Operator backup vault cannot be used for server settings")
+        await self.bot.guild_settings.set(guild.id,"errors",error_chan.id)
+        await self.bot.guild_settings.set(guild.id,"commands",commands_chan.id)
+        await self.bot.refresh_command_panel(guild)
         return {
             "category": category,
-            "memory": memory_chan,
             "errors": error_chan,
             "commands": commands_chan
         }
@@ -129,13 +106,13 @@ class LayoutSetup(commands.Cog):
     @commands.command(name="setup_layout")
     @commands.has_permissions(administrator=True)
     async def manual_setup_cmd(self, ctx: commands.Context):
-        """Provisions BACKUPS & CONTROL channels and updates documentation."""
-        msg = await ctx.send("⚙️ Setting up `🛠️ BACKUPS & CONTROL` category and secure logging channels...")
+        """Provisions EDITH CONTROL channels and updates documentation."""
+        msg = await ctx.send("⚙️ Setting up `EDITH CONTROL` category and secure logging channels...")
         res = await self.setup_environment(ctx.guild)
         role_name = getattr(config, "DIRECTOR_ROLE_NAME", "Director")
         await msg.edit(content=f"✅ Layout operational in **{res['category'].name}** configured for role `{role_name}`.")
 
-    @app_commands.command(name="setup_layout", description="Provision BACKUPS & CONTROL channels and update documentation.")
+    @app_commands.command(name="setup_layout", description="Provision EDITH CONTROL channels and update documentation.")
     @app_commands.checks.has_permissions(administrator=True)
     async def manual_setup_slash(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
@@ -146,3 +123,4 @@ class LayoutSetup(commands.Cog):
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(LayoutSetup(bot))
+

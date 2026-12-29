@@ -2,7 +2,10 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
+import asyncio
+import discord
 
 import config
 from main import bot
@@ -15,11 +18,42 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
             async with bot:
                 with patch.object(bot.tree, "sync", new=AsyncMock(return_value=[])):
                     await bot.setup_hook()
-                    self.assertEqual(len(bot.cogs), 17)
+                    self.assertEqual(len(bot.cogs), 18)
                     self.assertTrue(all(v == "OK" for v in bot.cog_load_status.values()))
                     self.assertIsNotNone(bot.guild_settings)
-                    for name in ("help", "sync", "rank", "afk", "play", "backup"):
+                    for name in ("help", "sync", "rank", "afk", "play", "backup", "serverconfig"):
                         self.assertIsNotNone(bot.get_command(name), name)
                     names = {command.name for command in bot.tree.get_commands()}
-                    self.assertTrue({"rank", "afk", "play", "backup"}.issubset(names))
+                    self.assertTrue({"rank", "afk", "play", "backup", "serverconfig"}.issubset(names))
+                    # Exercise real cog database paths for the same member in two guilds.
+                    guild_a = SimpleNamespace(id=1001)
+                    guild_b = SimpleNamespace(id=1002)
+                    def member(guild):
+                        m = MagicMock(spec=discord.Member)
+                        m.guild=guild
+                        m.id=7
+                        m.bot=False
+                        m.premium_since=None
+                        m.nick=None
+                        m.display_name="member"
+                        m.mention="<@7>"
+                        m.display_avatar=SimpleNamespace(url="https://example.com/avatar.png")
+                        m.edit=AsyncMock()
+                        return m
+                    member_a,member_b=member(guild_a),member(guild_b)
+                    level=bot.get_cog("Leveling")
+                    await asyncio.gather(*(level.add_xp(member_a, 1) for _ in range(5)))
+                    await level.add_xp(member_b, 2)
+                    self.assertEqual((await level.get_or_create_user(1001,7,"member"))["xp"],5)
+                    self.assertEqual((await level.get_or_create_user(1002,7,"member"))["xp"],2)
+                    birthdays=bot.get_cog("Birthdays")
+                    await birthdays.save_birthday(1001,7,"member",1,2)
+                    await birthdays.save_birthday(1002,7,"member",3,4)
+                    afk=bot.get_cog("AFK")
+                    await afk.set_user_afk(guild_a,member_a,"away A")
+                    await afk.set_user_afk(guild_b,member_b,"away B")
+                    async with bot.db.execute("SELECT guild_id,day FROM birthdays ORDER BY guild_id") as c:
+                        self.assertEqual(await c.fetchall(),[(1001,1),(1002,3)])
+                    async with bot.db.execute("SELECT guild_id,reason FROM afk_users ORDER BY guild_id") as c:
+                        self.assertEqual(await c.fetchall(),[(1001,"away A"),(1002,"away B")])
                     print(f"[TEST] {len(bot.cogs)} cogs, {len(bot.commands)} prefix commands, {len(names)} slash commands")

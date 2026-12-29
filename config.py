@@ -29,7 +29,10 @@ COMMAND_PREFIXES = tuple(dict.fromkeys((DEFAULT_PREFIX, ".", ";")))
 # =====================================================================
 # Primary Channel & Category Routing
 # =====================================================================
+LEGACY_GUILD_ID = get_env_int("LEGACY_GUILD_ID", 0)
+# Central vault belongs to the operator; never configurable by a guild admin.
 BACKUP_CHANNEL_ID = get_env_int("BACKUP_CHANNEL_ID", 0)
+OPERATOR_BACKUP_GUILD_ID = get_env_int("OPERATOR_BACKUP_GUILD_ID", 0)
 COMMANDS_CHANNEL_ID = get_env_int("COMMANDS_CHANNEL_ID", 0)
 AUDIT_LOGS_CHANNEL_ID = get_env_int("AUDIT_LOGS_CHANNEL_ID", 0)
 ANNOUNCEMENT_CHANNEL_ID = get_env_int("ANNOUNCEMENT_CHANNEL_ID", 0)

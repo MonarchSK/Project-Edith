@@ -4,6 +4,7 @@ from discord import app_commands
 from discord.ext import commands
 from datetime import datetime, timezone
 import config
+from core.routing import configured_channel
 
 
 def is_welcome_authorized(member: discord.Member) -> bool:
@@ -164,8 +165,7 @@ class Welcome(commands.Cog):
                     pass
 
         # 2. Dispatch arrival greeting to welcome channel
-        welcome_channel_id = config.WELCOME_CHANNEL_ID
-        channel = guild.get_channel(welcome_channel_id) if welcome_channel_id else guild.system_channel
+        channel = await configured_channel(self.bot,guild,"welcome") or guild.system_channel
         if not channel:
             return
 

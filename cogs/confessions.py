@@ -4,6 +4,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 import config
+from core.routing import configured_channel
 
 
 class ConfessionModal(discord.ui.Modal, title="🤫 Anonymous Confession"):
@@ -28,28 +29,7 @@ class ConfessionModal(discord.ui.Modal, title="🤫 Anonymous Confession"):
 
         await self.cog.init_db()
 
-        content = self.text.value.strip()
-        cid = None
-        try:
-            async with self.cog.bot.db.execute("INSERT INTO confessions (content) VALUES (?)", (content,)) as cursor:
-                cid = cursor.lastrowid
-            await self.cog.bot.db.commit()
-        except Exception as e:
-            print(f"[CONFESSION DB ERROR] {e}")
-            await interaction.followup.send(f"⚠️ Failed to save confession to database: `{e}`", ephemeral=True)
-            return
-
-        backup_cog = self.cog.bot.get_cog("DiscordMemoryBackup")
-        if backup_cog and hasattr(backup_cog, "mark_dirty"):
-            backup_cog.mark_dirty(reason="Anonymous Confession Logged")
-
-        target_channel_id = config.CONFESSION_CHANNEL_ID
-        channel = interaction.guild.get_channel(target_channel_id)
-        if not channel:
-            try:
-                channel = await self.cog.bot.fetch_channel(target_channel_id)
-            except Exception:
-                channel = None
+        channel = await configured_channel(self.cog.bot, interaction.guild, "confessions")
 
         if not channel or not isinstance(channel, discord.TextChannel):
             await interaction.followup.send("❌ Target confession channel could not be found or is not configured.", ephemeral=True)
@@ -59,6 +39,23 @@ class ConfessionModal(discord.ui.Modal, title="🤫 Anonymous Confession"):
         if not perms.send_messages or not perms.embed_links:
             await interaction.followup.send(f"❌ Missing permissions (`Send Messages` or `Embed Links`) in {channel.mention}.", ephemeral=True)
             return
+
+        content = self.text.value.strip()
+        cid = None
+        try:
+            async with self.cog.bot.db.execute("""INSERT INTO confessions(guild_id,id,content)
+                SELECT ?,COALESCE(MAX(id),0)+1,? FROM confessions WHERE guild_id=?
+                RETURNING id""", (interaction.guild_id,content,interaction.guild_id)) as cursor:
+                cid = (await cursor.fetchone())[0]
+            await self.cog.bot.db.commit()
+        except Exception as e:
+            print(f"[CONFESSION DB ERROR] {e}")
+            await interaction.followup.send(f"⚠️ Failed to save confession to database: `{e}`", ephemeral=True)
+            return
+
+        backup_cog = self.cog.bot.get_cog("DiscordMemoryBackup")
+        if backup_cog and hasattr(backup_cog, "mark_dirty"):
+            backup_cog.mark_dirty(reason="Anonymous Confession Logged")
 
         embed = discord.Embed(
             title=f"🤫 Confession #{cid}",
@@ -102,14 +99,7 @@ class Confessions(commands.Cog):
             await self.init_db()
 
     async def init_db(self):
-        await self.bot.db.execute("""
-            CREATE TABLE IF NOT EXISTS confessions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                content TEXT NOT NULL,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        await self.bot.db.commit()
+        return  # Core migration owns schema creation.
 
     def create_panel_embed(self) -> discord.Embed:
         embed = discord.Embed(

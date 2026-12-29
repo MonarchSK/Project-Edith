@@ -1,4 +1,4 @@
-"""Guild-local settings storage; feature integration is separate from schema migration."""
+"""Guild-local settings storage."""
 import json
 
 

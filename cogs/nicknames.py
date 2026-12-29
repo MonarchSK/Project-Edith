@@ -7,12 +7,12 @@ import config
 REQUIRED_NICKNAME_LEVEL = 10
 
 
-async def get_user_level(bot, user_id: int) -> int:
+async def get_user_level(bot, guild_id: int, user_id: int) -> int:
     """Fetches the user's current level from persistent levels table with null-safety."""
     if not hasattr(bot, "db") or not bot.db:
         return 1
     try:
-        async with bot.db.execute("SELECT level FROM levels WHERE user_id = ?", (user_id,)) as cursor:
+        async with bot.db.execute("SELECT level FROM levels WHERE guild_id = ? AND user_id = ?", (guild_id,user_id,)) as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 1
     except Exception:
@@ -51,7 +51,7 @@ class NicknameModal(discord.ui.Modal, title="Update Server Nickname"):
         desired_name = self.new_nick.value.strip()
 
         # Check level requirement
-        current_level = await get_user_level(self.cog.bot, member.id)
+        current_level = await get_user_level(self.cog.bot, member.guild.id, member.id)
         if current_level < REQUIRED_NICKNAME_LEVEL and not is_privileged_override(member):
             embed = discord.Embed(
                 title="🔒 Level Requirement Not Met",
@@ -84,13 +84,13 @@ class NicknameModal(discord.ui.Modal, title="Update Server Nickname"):
             # Check if user is currently AFK to update original_nickname in DB
             is_afk = False
             if hasattr(self.cog.bot, "db") and self.cog.bot.db:
-                async with self.cog.bot.db.execute("SELECT user_id FROM afk_users WHERE user_id = ?", (member.id,)) as cur:
+                async with self.cog.bot.db.execute("SELECT user_id FROM afk_users WHERE guild_id = ? AND user_id = ?", (member.guild.id,member.id,)) as cur:
                     is_afk = await cur.fetchone() is not None
 
             if is_afk:
                 await self.cog.bot.db.execute(
-                    "UPDATE afk_users SET original_nickname = ? WHERE user_id = ?",
-                    (desired_name, member.id)
+                    "UPDATE afk_users SET original_nickname = ? WHERE guild_id = ? AND user_id = ?",
+                    (desired_name, member.guild.id, member.id)
                 )
                 await self.cog.bot.db.commit()
                 target_nick = f"[AFK] {desired_name}"[:32]
@@ -134,7 +134,7 @@ class NicknamePanelView(discord.ui.View):
     )
     async def change_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         member = interaction.user
-        current_level = await get_user_level(self.cog.bot, member.id)
+        current_level = await get_user_level(self.cog.bot, member.guild.id, member.id)
 
         if current_level < REQUIRED_NICKNAME_LEVEL and not is_privileged_override(member):
             embed = discord.Embed(
@@ -183,13 +183,13 @@ class NicknamePanelView(discord.ui.View):
             # Check if user is currently AFK to update original_nickname in DB
             is_afk = False
             if hasattr(self.cog.bot, "db") and self.cog.bot.db:
-                async with self.cog.bot.db.execute("SELECT user_id FROM afk_users WHERE user_id = ?", (member.id,)) as cur:
+                async with self.cog.bot.db.execute("SELECT user_id FROM afk_users WHERE guild_id = ? AND user_id = ?", (member.guild.id,member.id,)) as cur:
                     is_afk = await cur.fetchone() is not None
 
             if is_afk:
                 await self.cog.bot.db.execute(
-                    "UPDATE afk_users SET original_nickname = ? WHERE user_id = ?",
-                    (None, member.id)
+                    "UPDATE afk_users SET original_nickname = ? WHERE guild_id = ? AND user_id = ?",
+                    (None, member.guild.id, member.id)
                 )
                 await self.cog.bot.db.commit()
                 await member.edit(nick=f"[AFK] {member.name}"[:32], reason="Nickname reset while AFK")
@@ -214,7 +214,7 @@ class NicknamePanelView(discord.ui.View):
     async def check_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer(ephemeral=True)
         member = interaction.user
-        current_level = await get_user_level(self.cog.bot, member.id)
+        current_level = await get_user_level(self.cog.bot, member.guild.id, member.id)
         is_eligible = current_level >= REQUIRED_NICKNAME_LEVEL or is_privileged_override(member)
 
         embed = discord.Embed(
@@ -298,3 +298,4 @@ class Nicknames(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Nicknames(bot))
+

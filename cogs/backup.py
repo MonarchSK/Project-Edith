@@ -47,7 +47,15 @@ class DiscordMemoryBackup(commands.Cog):
                 channel = await self.bot.fetch_channel(backup_id)
             except Exception:
                 return None
-        return channel if isinstance(channel, discord.TextChannel) else None
+        if not isinstance(channel, discord.TextChannel):
+            return None
+        if not config.OPERATOR_BACKUP_GUILD_ID or channel.guild.id != config.OPERATOR_BACKUP_GUILD_ID:
+            print("[BACKUP] Configure an explicit operator-only vault guild before uploading shared data.")
+            return None
+        if channel.permissions_for(channel.guild.default_role).view_channel:
+            print("[BACKUP] Refusing to upload shared database to a public channel.")
+            return None
+        return channel
 
     async def prune_stale_backups_and_texts(self, channel: discord.TextChannel):
         """Strictly keeps only the last 3 backup snapshots and purges all old text notices/logs."""
@@ -100,7 +108,7 @@ class DiscordMemoryBackup(commands.Cog):
 
             channel = await self.get_backup_channel()
             if not channel:
-                err = "BACKUP_CHANNEL_ID is unset, invalid, or inaccessible."
+                err = "Operator vault is unset, inaccessible, mismatched, or public. Verify BACKUP_CHANNEL_ID and OPERATOR_BACKUP_GUILD_ID."
                 print(f"[BACKUP ERROR] {err}")
                 return False, err
 
@@ -198,7 +206,7 @@ class DiscordMemoryBackup(commands.Cog):
         await asyncio.sleep(120)
 
     @commands.command(name="backup")
-    @commands.has_permissions(administrator=True)
+    @commands.is_owner()
     async def manual_backup_cmd(self, ctx: commands.Context):
         msg = await ctx.send("⏳ Generating snapshot and synchronizing `#bot-memory`...")
         success, detail = await self.upload_backup_and_prune(reason=f"Manual execution by {ctx.author.name}")
@@ -210,6 +218,9 @@ class DiscordMemoryBackup(commands.Cog):
     @app_commands.command(name="backup", description="Manually generate and upload a SQLite database snapshot.")
     @app_commands.checks.has_permissions(administrator=True)
     async def manual_backup_slash(self, interaction: discord.Interaction):
+        if not await self.bot.is_owner(interaction.user):
+            await interaction.response.send_message("Only the bot operator may run global backups.",ephemeral=True)
+            return
         await interaction.response.defer(ephemeral=True)
         success, detail = await self.upload_backup_and_prune(reason=f"Slash command execution by {interaction.user.name}")
         if success:

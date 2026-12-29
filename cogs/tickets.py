@@ -8,6 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 from datetime import datetime, timezone
 import config
+from core.routing import configured_channel, private_log_channel
 
 TEAM_QUESTION_POOL = [
     "What motivated you to apply for our staff team?",
@@ -39,33 +40,25 @@ def sanitize_channel_name(name: str) -> str:
     return clean[:12] if clean else "user"
 
 
-def get_director_log_channel(guild: discord.Guild):
+async def get_director_log_channel(bot, guild: discord.Guild):
     """Finds the most suitable channel for archiving transcripts."""
-    log_id = config.TICKET_LOGS_CHANNEL_ID
-    if log_id:
-        chan = guild.get_channel(log_id)
-        if chan:
-            return chan
+    channel = await configured_channel(bot,guild,"ticket_logs")
+    if channel:
+        return channel
 
     for name in ["ticket-logs", "mod-logs", "audit-logs", "bot-errors"]:
         chan = discord.utils.get(guild.text_channels, name=name)
-        if chan:
+        if private_log_channel(chan,guild):
             return chan
-
-    category = discord.utils.get(guild.categories, name="🛠️ BACKUPS & CONTROL")
-    if category and category.text_channels:
-        return category.text_channels[0]
 
     return None
 
 
-async def get_or_create_ticket_category(guild: discord.Guild) -> discord.CategoryChannel | None:
+async def get_or_create_ticket_category(bot, guild: discord.Guild) -> discord.CategoryChannel | None:
     """Locates or provisions the ticket dispatch category."""
-    cat_id = int(getattr(config, "TICKET_CATEGORY_ID", 0))
-    if cat_id:
-        category = guild.get_channel(cat_id)
-        if category and isinstance(category, discord.CategoryChannel):
-            return category
+    category = await configured_channel(bot,guild,"ticket_category")
+    if category:
+        return category
 
     category = discord.utils.get(guild.categories, name=TICKET_CATEGORY_NAME)
     if not category:
@@ -138,7 +131,7 @@ async def create_locked_channel(
     safe_name = sanitize_channel_name(member.name)
     channel_name = f"{prefix}-{safe_name}-{timestamp}"
 
-    category = await get_or_create_ticket_category(guild)
+    category = await get_or_create_ticket_category(interaction.client,guild)
 
     overwrites = {
         guild.default_role: discord.PermissionOverwrite(view_channel=False, read_messages=False),
@@ -410,7 +403,7 @@ class ActiveTicketControls(discord.ui.View):
 
         if hasattr(interaction.client, "db") and interaction.client.db and not creator_id:
             try:
-                async with interaction.client.db.execute("SELECT user_id FROM tickets WHERE channel_id = ?", (channel.id,)) as cur:
+                async with interaction.client.db.execute("SELECT user_id FROM tickets WHERE guild_id = ? AND channel_id = ?", (interaction.guild_id,channel.id,)) as cur:
                     row = await cur.fetchone()
                     if row:
                         creator_id = row[0]
@@ -464,12 +457,12 @@ class ActiveTicketControls(discord.ui.View):
 
         if hasattr(interaction.client, "db") and interaction.client.db:
             try:
-                await interaction.client.db.execute("DELETE FROM tickets WHERE channel_id = ?", (channel.id,))
+                await interaction.client.db.execute("DELETE FROM tickets WHERE guild_id = ? AND channel_id = ?", (interaction.guild_id,channel.id,))
                 await interaction.client.db.commit()
             except Exception:
                 pass
 
-        log_channel = get_director_log_channel(interaction.guild)
+        log_channel = await get_director_log_channel(interaction.client,interaction.guild)
         if log_channel:
             staff_file = discord.File(io.BytesIO(raw_bytes), filename=filename)
             log_embed = discord.Embed(
