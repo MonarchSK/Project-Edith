@@ -10,19 +10,18 @@ import discord
 from core.database import initialize_database
 from core.onboarding import accepted_for, membership_key, parse_registration, profile_for, register, safe_member_role
 from cogs.welcome import Welcome
-from core.onboarding_ui import OnboardingButton
+from core.onboarding_ui import OnboardingButton, RegistrationModal
 
 
 class RegistrationTests(TestCase):
     def test_birthday_validation(self):
         self.assertEqual(parse_registration(" Alex ", "29/02", " Gaming "), ("Alex", (29, 2), "Gaming"))
-        self.assertEqual(parse_registration("Alex", "", "Friends")[1], None)
-        for value in ("31/02", "00/05", "24/12/2000", "1/13", "invalid"):
+        for value in ("", " ", "31/02", "00/05", "24/12/2000", "1/13", "invalid"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 parse_registration("Alex", value, "Gaming")
         for name, reason in (("", "Gaming"), ("Alex", ""), ("x"*33, "Gaming"), ("Alex", "x"*301)):
             with self.assertRaises(ValueError):
-                parse_registration(name, "", reason)
+                parse_registration(name, "25/12", reason)
 
     def test_guild_isolation_and_preserve_birthdays(self):
         with tempfile.TemporaryDirectory() as d:
@@ -40,8 +39,19 @@ class RegistrationTests(TestCase):
             with sqlite3.connect(path) as conn:
                 self.assertEqual(conn.execute("SELECT guild_id,day,month FROM birthdays ORDER BY guild_id").fetchall(),
                                  [(1, 5, 9), (2, 3, 4)])
-            self.assertEqual(register(path, 1, 42, "join2", "New", None, "Returning"), (True, False))
+            self.assertEqual(register(path, 1, 42, "join2", "New", (5, 9), "Returning"), (True, False))
             self.assertEqual(profile_for(path, 1, 42)["joined_at"], "join2")
+
+    def test_missing_or_invalid_birthday_cannot_create_registration(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d)/"onboarding.db")
+            initialize_database(path)
+            for birthday in (None, (), (31, 2), (5, 13)):
+                with self.subTest(birthday=birthday), self.assertRaises(ValueError):
+                    register(path, 1, 42, "join1", "Alex", birthday, "Gaming")
+            self.assertIsNone(profile_for(path, 1, 42))
+            with sqlite3.connect(path) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM birthdays").fetchone()[0], 0)
 
     def test_role_permissions(self):
         guild = MagicMock(spec=discord.Guild)
@@ -75,6 +85,10 @@ class DiscordFlowTests(IsolatedAsyncioTestCase):
         return SimpleNamespace(id=42, guild=SimpleNamespace(id=1), bot=False, pending=pending,
                                joined_at=datetime(2026, 12, 30, tzinfo=timezone.utc),
                                roles=[], add_roles=AsyncMock(), send=AsyncMock())
+
+    async def test_modal_requires_birthday(self):
+        modal = RegistrationModal(None, 1, 42)
+        self.assertTrue(modal.birthday.required)
 
     async def test_required_join_only_sends_dm(self):
         member = self.member()

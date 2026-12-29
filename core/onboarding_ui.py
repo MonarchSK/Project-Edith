@@ -5,7 +5,7 @@ from core.onboarding import RULES_VERSION
 
 class RegistrationModal(discord.ui.Modal, title="Member registration"):
     preferred_name = discord.ui.TextInput(label="Preferred name (not legal name)", max_length=32)
-    birthday = discord.ui.TextInput(label="Birthday (optional, DD/MM only)", placeholder="25/12 or leave blank", required=False,max_length=5)
+    birthday = discord.ui.TextInput(label="Birthday (required, DD/MM only)", placeholder="25/12", required=True,max_length=5)
     reason = discord.ui.TextInput(label="Why did you join?", placeholder="Keep it brief; no sensitive information.", style=discord.TextStyle.paragraph,max_length=300)
 
     def __init__(self,cog,guild_id,user_id):

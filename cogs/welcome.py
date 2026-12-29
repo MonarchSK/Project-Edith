@@ -105,7 +105,7 @@ class Welcome(commands.Cog):
     def onboarding_embed(self,guild):
         text=RULES+"\n\nBy selecting **Accept rules & register** and submitting the form, you agree to these rules. "
         text+="Use a preferred name, not a legal name. The joining reason is stored privately for server administrators. "
-        text+="Birthday registration is optional and uses only day/month; birthdays may be announced in this server. "
+        text+="Birthday registration is required and uses only day/month; birthdays may be announced in this server. "
         text+="No birth year, passwords or private information. Finish any native Discord rules screening too."
         dashboard=self.bot.get_cog("WebDashboard")
         if dashboard and dashboard.service:

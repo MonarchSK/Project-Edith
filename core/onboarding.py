@@ -47,17 +47,23 @@ def parse_registration(name, birthday, reason):
         raise ValueError("Enter a preferred name of 1–32 characters.")
     if not 1 <= len(reason) <= 300:
         raise ValueError("Enter a short joining reason of 1–300 characters.")
-    date = None
-    if birthday:
-        if not re.fullmatch(r"[0-9]{1,2}/[0-9]{1,2}", birthday):
-            raise ValueError("Birthday must use DD/MM, or be left blank.")
-        day, month = map(int, birthday.split("/"))
-        try:
-            datetime(2000, month, day)  # leap year, accepts 29 February
-        except ValueError:
-            raise ValueError("That birthday is not a valid calendar date.") from None
-        date = (day, month)
-    return name, date, reason
+    if not birthday:
+        raise ValueError("Birthday is required. Enter your birthday as DD/MM.")
+    if not re.fullmatch(r"[0-9]{1,2}/[0-9]{1,2}", birthday):
+        raise ValueError("Birthday must use DD/MM (no birth year).")
+    day, month = map(int, birthday.split("/"))
+    validate_birthday((day, month))
+    return name, (day, month), reason
+
+
+def validate_birthday(birthday):
+    if not birthday:
+        raise ValueError("Birthday is required. Enter your birthday as DD/MM.")
+    try:
+        day, month = birthday
+        datetime(2000, month, day)  # leap year, accepts 29 February
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("That birthday is not a valid calendar date.") from None
 
 
 def membership_key(member):
@@ -73,9 +79,10 @@ def profile_for(path, guild_id, user_id):
 
 
 def register(path, guild_id, user_id, joined_at, name, birthday, reason):
-    """Atomically record consent and opt-in birthday without replacing an existing birthday."""
+    """Atomically record consent and required birthday without replacing an existing birthday."""
     if not joined_at:
         raise ValueError("Could not verify your current server membership.")
+    validate_birthday(birthday)
     with closing(sqlite3.connect(path, timeout=30)) as conn:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -91,14 +98,11 @@ def register(path, guild_id, user_id, joined_at, name, birthday, reason):
                 accepted_at=excluded.accepted_at,preferred_name=excluded.preferred_name,
                 join_reason=excluded.join_reason""",
                 (guild_id,user_id,joined_at,RULES_VERSION,int(time.time()),name,reason))
-            added = False
-            if birthday:
-                day, month = birthday
-                result = conn.execute("""INSERT INTO birthdays(guild_id,user_id,user_name,day,month)
-                    VALUES(?,?,?,?,?) ON CONFLICT(guild_id,user_id) DO NOTHING""",
-                    (guild_id,user_id,name,day,month))
-                added = result.rowcount == 1
-            return True, added
+            day, month = birthday
+            result = conn.execute("""INSERT INTO birthdays(guild_id,user_id,user_name,day,month)
+                VALUES(?,?,?,?,?) ON CONFLICT(guild_id,user_id) DO NOTHING""",
+                (guild_id,user_id,name,day,month))
+            return True, result.rowcount == 1
 
 
 def accepted_for(profile, member):
