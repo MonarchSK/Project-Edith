@@ -8,7 +8,7 @@ import asyncio
 import discord
 
 import config
-from main import bot
+from main import bot, generate_command_directory_embed
 
 
 class StartupTests(unittest.IsolatedAsyncioTestCase):
@@ -25,6 +25,19 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIsNotNone(bot.get_command(name), name)
                     names = {command.name for command in bot.tree.get_commands()}
                     self.assertTrue({"rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo"}.issubset(names))
+                    self.assertTrue({"help", "version"}.issubset(names))
+                    self.assertIsNotNone(bot.get_command("version"))
+                    directory_embed = await generate_command_directory_embed(
+                        bot, SimpleNamespace(id=1001, name="Chill-Verse"))
+                    self.assertLessEqual(len(directory_embed), 6000)
+                    self.assertLessEqual(len(directory_embed.fields), 25)
+                    self.assertTrue(all(len(f.value) <= 1024 for f in directory_embed.fields))
+                    contents = "\n".join(f.value for f in directory_embed.fields)
+                    for name in names:
+                        self.assertIn(f"`/{name}`", contents)
+                    for cmd in bot.commands:
+                        if not cmd.hidden:
+                            self.assertIn(f"`.{cmd.name}`", contents)
                     self.assertNotIn("bump", names)
                     self.assertIsNotNone(bot.get_command("bump"))
                     # Exercise real cog database paths for the same member in two guilds.

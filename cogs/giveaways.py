@@ -3,6 +3,7 @@ import asyncio
 import time
 from weakref import WeakValueDictionary
 import discord
+from core.presentation import make_embed
 import config
 from discord.ext import commands, tasks
 from core.giveaway_store import GiveawayStore, parse_duration, MAX_WINNERS
@@ -35,7 +36,7 @@ class GiveawayView(discord.ui.View):
         for item in self.children:
             item.disabled=disabled
 
-    @discord.ui.button(label="Join giveaway",style=discord.ButtonStyle.success,emoji="🎉",custom_id="edith:giveaway:join:v1")
+    @discord.ui.button(label="Join giveaway",style=discord.ButtonStyle.success,custom_id="edith:giveaway:join:v1")
     async def join(self,interaction,button):
         await self.cog.handle_entry(interaction,True)
 
@@ -47,8 +48,8 @@ class GiveawayView(discord.ui.View):
 def giveaway_embed(g):
     state=g["state"]
     caption={"active":"Giveaway","closing":"Giveaway • drawing","ended":"Giveaway • ended","cancelled":"Giveaway • cancelled"}[state]
-    embed=discord.Embed(title=caption,description=f"**{discord.utils.escape_markdown(g['prize'])}**",
-        color=discord.Color.blurple() if state=="active" else discord.Color.green() if state=="ended" else discord.Color.dark_grey())
+    embed=make_embed(caption,description=f"**{discord.utils.escape_markdown(g['prize'])}**",
+        tone="neutral" if state=="active" else "success" if state=="ended" else "muted", section="Giveaways")
     embed.add_field(name="Host",value=f"<@{g['host_id']}>")
     embed.add_field(name="Winner slots",value=str(g["winner_count"]))
     embed.add_field(name="Entries",value=str(g.get("entries",0)))
@@ -338,8 +339,8 @@ class Giveaways(commands.Cog):
             if channel and channel.permissions_for(ctx.author).view_channel:
                 lines.append(f"**{discord.utils.escape_markdown(g['prize'])}** — [Open](https://discord.com/channels/{ctx.guild.id}/{g['channel_id']}/{g['message_id']}) • <t:{g['ends_at']}:R>")
         # Use DMs for prefix queries, as a public reply could leak private giveaways.
-        embed=discord.Embed(title="Active giveaways",description="\n".join(lines) or "No visible active giveaways.",
-            color=discord.Color.blurple())
+        embed=make_embed("Active giveaways",description="\n".join(lines) or "No visible active giveaways.",
+            section="Giveaways")
         await self.send_private_embed(ctx,embed)
 
     async def send_private_embed(self,ctx,embed):

@@ -1,0 +1,39 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import config
+from core.presentation import make_embed, COLORS
+from main import UtilityBot, resolve_or_create_commands_channel
+
+
+class PresentationTests(unittest.TestCase):
+    def test_consistent_embed(self):
+        for tone, color in COLORS.items():
+            embed = make_embed("Test", "Message", tone=tone, section="Test module")
+            self.assertEqual(embed.color.value, color)
+            self.assertEqual(embed.footer.text, "EDITH • Test module")
+            self.assertEqual(embed.description, "Message")
+
+
+class ChannelPreservationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_startup_does_not_create_commands_channel(self):
+        guild = SimpleNamespace(id=123, text_channels=[], create_text_channel=AsyncMock())
+        bot = SimpleNamespace(guild_settings=None)
+        with patch.object(config, "OPERATOR_BACKUP_GUILD_ID", 0), patch("main.configured_channel", new=AsyncMock(return_value=None)):
+            self.assertIsNone(await resolve_or_create_commands_channel(bot, guild))
+        guild.create_text_channel.assert_not_awaited()
+
+    async def test_disabled_commands_mapping_does_not_create_channel(self):
+        guild = SimpleNamespace(id=123, text_channels=[], create_text_channel=AsyncMock())
+        bot = SimpleNamespace(guild_settings=SimpleNamespace(get=AsyncMock(return_value=0)))
+        with patch.object(config, "OPERATOR_BACKUP_GUILD_ID", 0), patch("main.configured_channel", new=AsyncMock(return_value=None)):
+            self.assertIsNone(await resolve_or_create_commands_channel(bot, guild, create=True))
+        guild.create_text_channel.assert_not_awaited()
+
+    async def test_diagnostics_do_not_create_error_channel(self):
+        guild = SimpleNamespace(id=123, text_channels=[], create_text_channel=AsyncMock())
+        bot = SimpleNamespace(guild_settings=None)
+        with patch("main.configured_channel", new=AsyncMock(return_value=None)):
+            self.assertIsNone(await UtilityBot.get_or_create_error_log_channel(bot, guild))
+        guild.create_text_channel.assert_not_awaited()

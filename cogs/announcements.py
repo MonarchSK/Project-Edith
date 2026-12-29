@@ -1,5 +1,6 @@
 import re
 import discord
+from core.presentation import make_embed
 from discord import app_commands
 from discord.ext import commands
 from datetime import datetime, timezone
@@ -65,7 +66,7 @@ class BroadcastConfirmView(discord.ui.View):
             return False
         return True
 
-    @discord.ui.button(label="Broadcast Now", style=discord.ButtonStyle.success, emoji="🚀")
+    @discord.ui.button(label="Broadcast Now", style=discord.ButtonStyle.success)
     async def confirm_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.defer(ephemeral=True)
         for item in self.children:
@@ -98,7 +99,7 @@ class BroadcastConfirmView(discord.ui.View):
         except Exception as e:
             await interaction.followup.send(f"⚠️ Broadcast error: `{e}`", ephemeral=True)
 
-    @discord.ui.button(label="Discard", style=discord.ButtonStyle.danger, emoji="❌")
+    @discord.ui.button(label="Discard", style=discord.ButtonStyle.danger)
     async def cancel_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         for item in self.children:
             item.disabled = True
@@ -150,10 +151,10 @@ class AnnouncementModal(discord.ui.Modal):
             except Exception:
                 pass
 
-        embed = discord.Embed(
-            title=f"📢 {self.announcement_title.value.strip()}",
+        embed = make_embed(
+            self.announcement_title.value.strip(),
             description=self.announcement_body.value.strip(),
-            color=discord.Color.from_rgb(88, 101, 242),
+            section="Announcements",
             timestamp=datetime.now(timezone.utc)
         )
 
@@ -167,7 +168,7 @@ class AnnouncementModal(discord.ui.Modal):
             embed.set_thumbnail(url=interaction.guild.icon.url)
 
         embed.set_footer(
-            text=f"Authorized Broadcast by {interaction.user.display_name} • {interaction.guild.name}",
+            text=f"EDITH • Posted by {interaction.user.display_name} • {interaction.guild.name}",
             icon_url=interaction.user.display_avatar.url
         )
 
@@ -231,14 +232,14 @@ class Announcements(commands.Cog):
         except Exception:
             pass
 
-        embed = discord.Embed(
-            title="📢 Launch Announcement Studio",
+        embed = make_embed(
+            "Announcement draft",
             description=f"Ready to draft an official broadcast for {destination.mention}.\nClick the button below to open the **Draft Studio**.",
-            color=discord.Color.blue()
+            section="Announcements"
         )
 
         view = discord.ui.View(timeout=120)
-        btn = discord.ui.Button(label="Open Draft Studio", style=discord.ButtonStyle.primary, emoji="📝")
+        btn = discord.ui.Button(label="Open Draft Studio", style=discord.ButtonStyle.primary)
 
         studio_msg = None
 

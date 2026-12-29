@@ -8,6 +8,7 @@ import random
 import asyncio
 import collections
 import discord
+from core.presentation import make_embed
 from discord import app_commands
 from discord.ext import commands, tasks
 from datetime import datetime, timezone
@@ -134,7 +135,7 @@ class XpDropClaimView(discord.ui.View):
         except Exception:
             pass
 
-    @discord.ui.button(label="Claim XP Drop", style=discord.ButtonStyle.success, emoji="🎁", custom_id="btn_claim_xp_drop")
+    @discord.ui.button(label="Claim XP Drop", style=discord.ButtonStyle.success, custom_id="btn_claim_xp_drop")
     async def claim_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         if self.claimed:
             await interaction.response.send_message("❌ This XP Drop has already been claimed!", ephemeral=True)
@@ -347,16 +348,16 @@ class Leveling(commands.Cog):
                 target_chan = channel
 
             if target_chan:
-                embed = discord.Embed(
-                    title="🎉 LEVEL ADVANCEMENT!",
+                embed = make_embed(
+                    "Level up",
                     description=f"Congratulations {user.mention}! You advanced from **Level {old_level}** to **Level {current_level} / {MAX_LEVEL}**!",
-                    color=discord.Color.gold(),
+                    tone="success", section="Leveling",
                     timestamp=datetime.now(timezone.utc)
                 )
 
                 if is_server_booster(user):
                     embed.add_field(
-                        name="🚀 Booster Perk Active",
+                        name="Booster multiplier",
                         value="`1.5x XP Multiplier` applied to all activities!",
                         inline=False
                     )
@@ -364,20 +365,20 @@ class Leveling(commands.Cog):
                 if new_roles_awarded:
                     roles_formatted = ", ".join([f"**{r}**" for r in new_roles_awarded])
                     embed.add_field(
-                        name="🎖️ Milestone Reward Unlocked!",
+                        name="Milestone unlocked",
                         value=f"You have been granted: {roles_formatted}",
                         inline=False
                     )
 
                 if current_level == MAX_LEVEL:
                     embed.add_field(
-                        name="👑 PINNACLE REACHED",
+                        name="Maximum level reached",
                         value="You have achieved the ultimate rank of Level 50!",
                         inline=False
                     )
 
                 embed.set_thumbnail(url=user.display_avatar.url)
-                embed.set_footer(text="Project-Edith • Server Leveling Hub")
+                embed.set_footer(text="EDITH • Leveling")
 
                 ping_content = f"📢 Attention {user.mention}!"
                 alert_role_name = getattr(config, "LEVEL_UP_PING_ROLE_NAME", None)
@@ -584,29 +585,29 @@ class Leveling(commands.Cog):
                 rank_pos = idx + 1
                 break
 
-        booster_badge = "🚀 **Active (1.5x XP)**" if is_server_booster(target) else "None (`1.0x`)"
+        booster_badge = "**Active (1.5x XP)**" if is_server_booster(target) else "None (`1.0x`)"
 
-        embed = discord.Embed(
-            title=f"📊 Rank Card — {target.display_name}",
-            color=discord.Color.magenta() if is_server_booster(target) else discord.Color.blue(),
+        embed = make_embed(
+            f"Rank — {target.display_name}",
+            section="Leveling",
             timestamp=datetime.now(timezone.utc)
         )
         embed.set_thumbnail(url=target.display_avatar.url)
-        embed.add_field(name="🏆 Server Rank", value=f"`#{rank_pos}` of `{len(all_users)}`", inline=True)
-        embed.add_field(name="⭐ Level", value=f"`{data['level']} / {MAX_LEVEL}`", inline=True)
-        embed.add_field(name="🚀 Booster Multiplier", value=booster_badge, inline=True)
-        embed.add_field(name="✨ Current XP", value=f"`{data['xp']} / {needed} XP`", inline=True)
-        embed.add_field(name="💬 Messages", value=f"`{data['messages_count']}`", inline=True)
-        embed.add_field(name="🎙️ Voice Time", value=f"`{data['voice_minutes']} mins`", inline=True)
-        embed.add_field(name="📈 Progress to Level Up", value=f"`{bar}`", inline=False)
+        embed.add_field(name="Server rank", value=f"`#{rank_pos}` of `{len(all_users)}`", inline=True)
+        embed.add_field(name="Level", value=f"`{data['level']} / {MAX_LEVEL}`", inline=True)
+        embed.add_field(name="Booster multiplier", value=booster_badge, inline=True)
+        embed.add_field(name="Current XP", value=f"`{data['xp']} / {needed} XP`", inline=True)
+        embed.add_field(name="Messages", value=f"`{data['messages_count']}`", inline=True)
+        embed.add_field(name="Voice time", value=f"`{data['voice_minutes']} mins`", inline=True)
+        embed.add_field(name="Progress to next level", value=f"`{bar}`", inline=False)
 
         upcoming = [lvl for lvl in sorted(MILESTONE_ROLES.keys()) if lvl > data["level"]]
         if upcoming:
-            embed.add_field(name="🎯 Next Role Unlock", value=f"**{MILESTONE_ROLES[upcoming[0]][0]}** at Level `{upcoming[0]}`", inline=False)
+            embed.add_field(name="Next role unlock", value=f"**{MILESTONE_ROLES[upcoming[0]][0]}** at Level `{upcoming[0]}`", inline=False)
         else:
-            embed.add_field(name="👑 Rank Status", value="All milestone roles unlocked!", inline=False)
+            embed.add_field(name="Rank status", value="All milestone roles unlocked!", inline=False)
 
-        embed.set_footer(text="Project-Edith • Level Progression")
+        embed.set_footer(text="EDITH • Leveling")
         return embed
 
     @commands.command(name="rank")

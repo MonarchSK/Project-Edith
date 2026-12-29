@@ -12,6 +12,8 @@ import config
 from core.database import open_database, restore_database
 from core.settings import GuildSettings
 from core.routing import configured_channel, guild_prefixes, resolve_prefix, private_log_channel
+from core.presentation import make_embed
+from core.version import VERSION
 
 DB_PATH = getattr(config, "DB_PATH", "bot_database.db")
 KEEP_DIAGNOSTIC_REPORTS_COUNT = 3
@@ -23,88 +25,76 @@ intents.voice_states = True
 
 
 async def generate_command_directory_embed(bot: commands.Bot, guild: discord.Guild) -> discord.Embed:
-    """Dynamically builds a scannable directory by reading active commands across loaded cogs."""
-    total_commands = len([c for c in bot.commands if not c.hidden])
-
-    prefix_display = " or ".join(f"`{prefix}`" for prefix in await guild_prefixes(bot, guild))
-    embed = discord.Embed(
-        title="🤖 Project-Edith // Active Command Roster",
-        description=(
-            f"**Server Scope:** {guild.name}\n"
-            f"**Accepted Prefixes:** {prefix_display} | **Slash Commands:** `/`\n"
-            f"**Total Available Directives:** `{total_commands}`\n"
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-        ),
-        color=discord.Color.from_rgb(0, 168, 252),
-        timestamp=datetime.now(timezone.utc)
+    """Show registered command names in compact, stable feature groups."""
+    prefixes = await guild_prefixes(bot, guild)
+    prefix_display = " or ".join(f"`{prefix}`" for prefix in prefixes)
+    prefix = prefixes[0]
+    embed = make_embed(
+        "EDITH command directory",
+        f"**{discord.utils.escape_markdown(guild.name)}**\n"
+        f"Prefix: {prefix_display} • Slash: `/`\n"
+        f"Use `{prefix}help` or `/help` to open this directory.\n"
+        "Commands marked with both forms support either. Staff and feature-specific restrictions still apply.",
+        section=f"Commands • {VERSION}",
     )
-
-    if guild.icon:
-        embed.set_thumbnail(url=guild.icon.url)
-
-    cog_branding = {
-        "Leveling": ("🎮 Progression & Leveling", "Track XP, voice minutes, and rank milestones"),
-        "WebDashboard": ("Web Dashboard", "Administrator-only Discord sign-in dashboard"),
-        "AIAssistant": ("EDITH AI", "Opt-in AI chat with private context and usage controls"),
-        "Giveaways": ("🎉 Giveaways", "Host, enter and manage server-local giveaways"),
-        "Bumping": ("🚀 Server Bump Engine", "DISBOARD reminders, verified bump XP and streaks"),
-        "AFK": ("💤 AFK & Away Protocols", "Custom auto-responder away messages and nickname prefixes"),
-        "Moderation": ("🛡️ Staff Moderation & Sanctions", "Infraction management, timeouts, kicks, and bans"),
-        "Music": ("🎵 AtomMusic & Audio Lounge", "Interactive music controller, streaming playback, and queue"),
-        "Announcements": ("📢 Broadcast Studio", "Formal server broadcasts and preview delivery"),
-        "Revive": ("⚡ Chat Revive Protocols", "Server activity triggers and engaging discussion prompts"),
-        "Welcome": ("🌐 Gateway & Welcome Portal", "Persistent server rules, channel maps, and guide panels"),
-        "DiscordMemoryBackup": ("📦 Persistent Storage Vault", "SQLite snapshot persistence to Discord cloud"),
-        "AuditLogs": ("📋 Audit & Message Monitoring", "Audit trail for edited and deleted messages"),
-        "Birthdays": ("🎂 Birthday Radar", "Server birthday directory, registration modal, and countdowns"),
-        "ColorRoles": ("🎨 Color Studio", "Preset and custom hex cosmetic username colors"),
-        "Confessions": ("🤫 Anonymous Confessions", "Confession booth submission modal"),
-        "LayoutSetup": ("🛠️ Control Layout", "Provisions administrative categories and channels"),
-        "Nicknames": ("🏷️ Identity Terminal", "Self-service nickname changes with level verification"),
-        "Tickets": ("📂 Dispatch & Tickets", "Private support desks and staff application workflows"),
-        "PrivateVC": ("🔒 Private Voice Lounges", "On-demand invite-only voice rooms with auto-cleanup"),
-        "ServerSettings": ("⚙️ Server Settings", "Configure server-local prefixes and channels")
+    sections = {
+        "Community": ("AFK", "Birthdays", "Confessions", "ColorRoles", "Nicknames", "Welcome"),
+        "Activity": ("Leveling", "Bumping", "Revive"),
+        "Events": ("Giveaways", "Announcements"),
+        "Voice & music": ("Music", "PrivateVC"),
+        "Support & safety": ("Tickets", "Moderation", "AutoMod", "AuditLogs"),
+        "AI & dashboard": ("AIAssistant", "WebDashboard"),
+        "Server administration": ("ServerSettings", "SecuritySetup", "ServerAudit", "LayoutSetup", "DiscordMemoryBackup"),
     }
-
-    for cog_name, cog in sorted(bot.cogs.items()):
-        cog_commands = [c for c in cog.get_commands() if not c.hidden]
-        if not cog_commands:
-            continue
-
-        cmd_lines = []
-        for cmd in cog_commands:
-            desc = cmd.help or cmd.description or "Execute command"
-            first_sentence = desc.split("\n")[0].split(". ")[0].strip()
-            if not first_sentence.endswith("."):
-                first_sentence += "."
-            cmd_lines.append(f"`.{cmd.name}` — {first_sentence}")
-
-        if cmd_lines:
-            header_title, _ = cog_branding.get(cog_name, (f"📦 {cog_name}", ""))
-            displayed = cmd_lines[:8]
-            if len(cmd_lines) > 8:
-                displayed.append(f"*...and {len(cmd_lines) - 8} more directives*")
-            content = "\n".join(displayed)
-            if len(content) > 1000:
-                content = content[:996] + "..."
-            embed.add_field(
-                name=header_title,
-                value=content,
-                inline=False
-            )
-
-    embed.set_footer(
-        text="Project-Edith • Live Auto-Updating Directory",
-        icon_url=bot.user.display_avatar.url if bot.user else None
-    )
+    slash_commands = {c.name: c for c in bot.tree.get_commands()}
+    slash = set(slash_commands)
+    listed = set()
+    all_prefix = {c.name: c for c in bot.commands if not c.hidden}
+    def render(names):
+        items = []
+        for name in sorted(names):
+            if name in slash and name in all_prefix:
+                items.append(f"`{prefix}{name}` / `/{name}`")
+            elif name in slash:
+                items.append(f"`/{name}`")
+            else:
+                items.append(f"`{prefix}{name}`")
+        return items
+    def add_section(label, names):
+        chunk = ""
+        for item in render(names):
+            candidate = f"{chunk} · {item}" if chunk else item
+            if len(candidate) > 1024:
+                embed.add_field(name=label, value=chunk, inline=False)
+                chunk = item
+            else:
+                chunk = candidate
+        if chunk:
+            embed.add_field(name=label, value=chunk, inline=False)
+    for label, cog_names in sections.items():
+        names = {name for name, command in all_prefix.items()
+                 if command.cog_name in cog_names}
+        names.update(name for name, command in slash_commands.items()
+                     if getattr(getattr(command, "binding", None), "qualified_name", None) in cog_names)
+        if names:
+            add_section(label, names)
+            listed.update(names)
+    remaining = (set(all_prefix) | slash) - listed
+    if remaining:
+        add_section("Other commands", remaining)
     return embed
 
 
-async def resolve_or_create_commands_channel(bot, guild: discord.Guild) -> discord.TextChannel | None:
-    """Finds by ID, finds by fuzzy name match, or automatically provisions a #bot-commands channel."""
+async def resolve_or_create_commands_channel(bot, guild: discord.Guild, *, create=False) -> discord.TextChannel | None:
+    """Find an existing channel; provision only on an explicit administrator request."""
+    if config.OPERATOR_BACKUP_GUILD_ID and guild.id == config.OPERATOR_BACKUP_GUILD_ID:
+        return None
     channel = await configured_channel(bot, guild, "commands")
     if channel:
         return channel
+
+    if bot.guild_settings and await bot.guild_settings.get(guild.id, "commands") is not None:
+        return None
 
     candidates = [
         "bot-commands", "commands", "bot-cmd", "bot-directives",
@@ -114,6 +104,9 @@ async def resolve_or_create_commands_channel(bot, guild: discord.Guild) -> disco
         lower_name = c.name.lower()
         if c.id != config.BACKUP_CHANNEL_ID and any(term in lower_name for term in candidates):
             return c
+
+    if not create:
+        return None
 
     target_category = None
     for cat in guild.categories:
@@ -139,11 +132,11 @@ async def resolve_or_create_commands_channel(bot, guild: discord.Guild) -> disco
         return None
 
 
-async def update_command_channel_panel(bot: commands.Bot, guild: discord.Guild) -> tuple[bool, str]:
-    """Finds or creates a permanent command panel in the designated commands channel and edits it in-place."""
-    channel = await resolve_or_create_commands_channel(bot, guild)
+async def update_command_channel_panel(bot: commands.Bot, guild: discord.Guild, *, create=False) -> tuple[bool, str]:
+    """Refresh the existing panel or post one in the chosen channel."""
+    channel = await resolve_or_create_commands_channel(bot, guild, create=create)
     if not channel:
-        return False, "Could not find or automatically create a commands text channel."
+        return False, "No commands channel is available. Configure one with /serverconfig."
 
     perms = channel.permissions_for(guild.me)
     if not perms.send_messages or not perms.embed_links:
@@ -159,7 +152,7 @@ async def update_command_channel_panel(bot: commands.Bot, guild: discord.Guild) 
             for p in pins:
                 if p.author == bot.user and p.embeds:
                     title = p.embeds[0].title or ""
-                    if any(term in title for term in ["Active Command Roster", "Command Matrix", "Command Roster"]):
+                    if any(term in title for term in ["Active Command Roster", "Command Matrix", "Command Roster", "EDITH command directory"]):
                         target_msg = p
                         break
         except Exception:
@@ -169,7 +162,7 @@ async def update_command_channel_panel(bot: commands.Bot, guild: discord.Guild) 
             async for msg in channel.history(limit=50):
                 if msg.author == bot.user and msg.embeds:
                     title = msg.embeds[0].title or ""
-                    if any(term in title for term in ["Active Command Roster", "Command Matrix", "Command Roster"]):
+                    if any(term in title for term in ["Active Command Roster", "Command Matrix", "Command Roster", "EDITH command directory"]):
                         target_msg = msg
                         break
 
@@ -305,7 +298,7 @@ class UtilityBot(commands.Bot):
         err_tb = "".join(traceback.format_exception(type(orig), orig, orig.__traceback__))
         print(f"[SLASH ERROR in /{interaction.command.name if interaction.command else 'Unknown'}] {err_tb}", file=sys.stderr)
 
-        msg = "⚠️ An error occurred while executing this directive. Staff has been notified."
+        msg = "Something went wrong while running this command."
         try:
             if not interaction.response.is_done():
                 await interaction.response.send_message(msg, ephemeral=True)
@@ -333,29 +326,14 @@ class UtilityBot(commands.Bot):
         if channel:
             return channel
 
+        if self.guild_settings and await self.guild_settings.get(guild.id, "errors") is not None:
+            return None
+
         for chan in guild.text_channels:
             if chan.name in ["bot-errors", "bot-error-logs", "error-logs", "edith-errors"] and private_log_channel(chan,guild):
                 return chan
 
-        backup_cat = discord.utils.get(guild.categories, name="🛠️ BACKUPS & CONTROL")
-        try:
-            overwrites = {
-                guild.default_role: discord.PermissionOverwrite(view_channel=False),
-                guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, embed_links=True)
-            }
-            director_role = discord.utils.get(guild.roles, name=getattr(config, "DIRECTOR_ROLE_NAME", "Director"))
-            if director_role:
-                overwrites[director_role] = discord.PermissionOverwrite(view_channel=True, send_messages=False)
-
-            return await guild.create_text_channel(
-                name="bot-errors",
-                category=backup_cat,
-                overwrites=overwrites,
-                topic="Automated diagnostic logs, runtime errors, and startup telemetry."
-            )
-        except Exception as e:
-            print(f"[CHANNEL PROVISION ERROR] Could not create #bot-errors: {e}")
-            return None
+        return None
 
     async def run_diagnostic_suite(self, guild: discord.Guild) -> tuple[discord.Embed, bool]:
         tests = []
@@ -413,7 +391,7 @@ class UtilityBot(commands.Bot):
     async def on_ready(self):
         print(f"[READY] Operational as {self.user} (ID: {self.user.id})")
         await self.change_presence(
-            activity=discord.Activity(type=discord.ActivityType.watching, name="over server | .help")
+            activity=discord.Activity(type=discord.ActivityType.watching, name="/help • EDITH 2.0")
         )
 
         if self._initial_ready_done:
@@ -448,7 +426,7 @@ class UtilityBot(commands.Bot):
             return
 
         if isinstance(orig, commands.MissingRequiredArgument):
-            await ctx.send(f"❌ Missing required parameter: `{orig.param.name}`. Run `.help {ctx.command}` for usage.", delete_after=6)
+            await ctx.send(f"❌ Missing required parameter: `{orig.param.name}`. Try the slash command menu for supported options.", delete_after=6)
             return
 
         err_tb = "".join(traceback.format_exception(type(orig), orig, orig.__traceback__))
@@ -467,7 +445,7 @@ class UtilityBot(commands.Bot):
             except Exception:
                 pass
 
-        await ctx.send(f"⚠️ An error occurred while executing `.{ctx.command}`. Staff has been notified.", delete_after=6)
+        await ctx.send(f"Something went wrong while running `.{ctx.command}`.", delete_after=6)
 
     async def close(self):
         try:
@@ -490,7 +468,7 @@ bot = UtilityBot()
 async def manual_update_panel(ctx: commands.Context):
     """Forces an immediate refresh of the command directory in the bot commands channel."""
     msg = await ctx.send("⏳ Locating commands channel and refreshing panel...")
-    success, detail = await update_command_channel_panel(bot, ctx.guild)
+    success, detail = await update_command_channel_panel(bot, ctx.guild, create=True)
     if success:
         await msg.edit(content=f"✅ **Panel Updated:** {detail}")
     else:
@@ -525,6 +503,19 @@ async def list_commands(ctx: commands.Context):
     """Generates an on-demand command directory embed in the active channel."""
     embed = await generate_command_directory_embed(bot, ctx.guild)
     await ctx.send(embed=embed)
+
+
+@bot.tree.command(name="help", description="View EDITH's command directory.")
+async def slash_help(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        embed=await generate_command_directory_embed(bot, interaction.guild), ephemeral=True)
+
+
+@bot.hybrid_command(name="version", description="Show the current EDITH release.")
+async def version_command(ctx: commands.Context):
+    await ctx.send(embed=make_embed("EDITH " + VERSION,
+        "Release candidate. Live deployment and validation are separate.",
+        section="Version"), ephemeral=True)
 
 
 async def main():

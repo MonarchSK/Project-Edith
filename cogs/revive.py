@@ -2,6 +2,7 @@ import time
 import random
 import asyncio
 import discord
+from core.presentation import make_embed
 from discord import app_commands
 from discord.ext import commands
 from datetime import datetime, timezone
@@ -54,9 +55,8 @@ class ReviveRoleToggleView(discord.ui.View):
         super().__init__(timeout=None)
 
     @discord.ui.button(
-        label="Toggle Revive Pings",
+        label="Revive alerts",
         style=discord.ButtonStyle.secondary,
-        emoji="💬",
         custom_id="btn_toggle_revive_ping_role"
     )
     async def toggle_role(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -158,15 +158,15 @@ class Revive(commands.Cog):
     def create_revive_embed(self, guild: discord.Guild, author: discord.Member, custom_topic: str = None) -> discord.Embed:
         chosen_topic = custom_topic or random.choice(ENGAGING_CONVERSATION_TOPICS)
 
-        embed = discord.Embed(
-            title="⚡ CHAT REVIVE PROTOCOL ACTIVATED",
+        embed = make_embed(
+            "Chat revive",
             description=(
-                f"Hey everyone! The chat is too quiet — jump in and break the silence!\n\n"
-                f"🔥 **Discussion Starter:**\n"
+                f"Start a conversation with today’s topic.\n\n"
+                f"**Discussion starter**\n"
                 f"> *\"{chosen_topic}\"*\n\n"
-                f"Drop your answers below and get the conversation moving!"
+                f"Share your answer below."
             ),
-            color=discord.Color.from_rgb(255, 75, 75),
+            section="Chat revive",
             timestamp=datetime.now(timezone.utc)
         )
         if guild.icon:
@@ -175,7 +175,7 @@ class Revive(commands.Cog):
             embed.set_image(url=config.COLOR_BANNER)
 
         embed.add_field(name="Initiated By", value=author.mention, inline=True)
-        embed.set_footer(text="Project-Edith • Server Pulse | Next revive in 2 hours")
+        embed.set_footer(text="EDITH • Chat revive • Next revive in 2 hours")
         return embed
 
     # --- Slash Command: /revive [topic] ---
@@ -213,7 +213,7 @@ class Revive(commands.Cog):
 
         try:
             await interaction.channel.send(
-                content=f"📢 {role_mention}",
+                content=role_mention,
                 embed=embed,
                 view=self.active_view,
                 allowed_mentions=discord.AllowedMentions(roles=[role] if role else False, users=False, everyone=False)
@@ -262,7 +262,7 @@ class Revive(commands.Cog):
         embed = self.create_revive_embed(ctx.guild, ctx.author, topic)
 
         await ctx.channel.send(
-            content=f"📢 {role_mention}",
+            content=role_mention,
             embed=embed,
             view=self.active_view,
             allowed_mentions=discord.AllowedMentions(roles=[role] if role else False, users=False, everyone=False)

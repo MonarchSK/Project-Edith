@@ -3,6 +3,7 @@ import re
 import math
 import asyncio
 import discord
+from core.presentation import make_embed
 from discord import app_commands
 from discord.ext import commands, tasks
 import config
@@ -96,10 +97,10 @@ class Bumping(commands.Cog):
         else:
             timing="Estimated bump window is open."
         total,best,streak=await self.member_stats(guild.id,member.id)
-        embed=discord.Embed(title="Server bump status",
+        embed=make_embed("Server bump status",
             description=f"{timing}\nUse **DISBOARD's /bump** to promote the server.\n"
                 f"Last recorded bumper: {f'<@{bumper}>' if bumper else 'Unknown'}",
-            color=discord.Color.blurple())
+            section="DISBOARD")
         embed.add_field(name="Your current streak",value=str(streak))
         embed.add_field(name="Personal best",value=str(best))
         embed.add_field(name="Verified bumps",value=str(total))
@@ -215,11 +216,11 @@ class Bumping(commands.Cog):
         if backup and hasattr(backup,"mark_dirty"):
             backup.mark_dirty(reason="Verified DISBOARD bump")
         ready=timestamp+BUMP_COOLDOWN_SECONDS
-        embed=discord.Embed(title="Bump successful",color=discord.Color.green(),
+        embed=make_embed("Bump successful",tone="success",section="DISBOARD",
             description=f"**Bumped by:** {member.mention if member else 'Unknown (Discord did not identify the bumper)'}")
         if member:
             embed.add_field(name="XP reward",value=f"+{result.xp:,} XP" if result.xp else "0 XP (maximum level)")
-            embed.add_field(name="Current streak",value=f"🔥 {result.streak} consecutive")
+            embed.add_field(name="Current streak",value=f"{result.streak} consecutive")
             embed.add_field(name="Total verified bumps",value=str(result.total))
             embed.add_field(name="Personal best",value=str(result.best))
             embed.set_thumbnail(url=member.display_avatar.url)
@@ -264,10 +265,10 @@ class Bumping(commands.Cog):
             role=await selected_role(self.bot,guild,"bump_role",getattr(config,"BUMP_PING_ROLE_NAME","Bump Pings"))
             if not role or role.is_default() or role.managed:
                 role=None
-            embed=discord.Embed(title="Bump ready" if final else "Bump reminder • 15 minutes",
+            embed=make_embed("Bump ready" if final else "Bump reminder • 15 minutes",
                 description=("Use **DISBOARD's /bump** now to earn 200 base XP."
                     if final else f"Next bump available <t:{last+BUMP_COOLDOWN_SECONDS}:R>."),
-                color=discord.Color.green() if final else discord.Color.gold())
+                tone="success" if final else "warning", section="DISBOARD")
             embed.set_footer(text="EDITH • DISBOARD")
             try:
                 await channel.send(content=role.mention if role else None,embed=embed,

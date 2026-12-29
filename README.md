@@ -177,6 +177,10 @@ Use the actual public HTTPS origin, not a placeholder or subpath. Expose the sel
 
 OAuth state is random, one-time, and short-lived. Sessions are stored in bounded server RAM for at most one hour, using opaque HttpOnly SameSite cookies (Secure on HTTPS). Session cookies contain no OAuth tokens. Logout and every write require the exact configured origin and a session CSRF token. Settings IDs and allowed values are checked on the server. Views escape untrusted strings, do not use third-party scripts, and send a restrictive content-security policy and no-store headers. The dashboard does not store refresh tokens or persistent access tokens; restart or expiration requires sign-in again. The app disables HTTP access logs to avoid retaining OAuth callback codes; configure your reverse proxy to redact callback query strings, apply request-rate limits, and use TLS. Discord API failures deny access rather than using an old permission snapshot. No hosting account, OAuth secret or DNS is configured by the repository change.
 
-## Remaining work
+## Phase 7 — Minimal UI and release preparation
 
-The final UI redesign, live deployment and production validation remain planned. Test live Discord permissions, command interactions, production migration, log audience, and scalability with a separate private test bot before public deployment.
+EDITH 2.0 release candidate 1 introduces consistent text-first notifications and a compact command directory (`.help`, `.list`, `/help`). Check the build with `.version` or `/version`. Existing member records, staff mappings, commands and persistent component IDs are preserved; Phase 7 does not change the schema. The Bump Pings role remains administrator-managed.
+
+Startup no longer creates command or diagnostic channels automatically. Configure existing destinations with `/serverconfig`; use the administrator-only `.updatepanel` to refresh the directory or explicitly create a command channel when unconfigured. Existing command roster posts are recognized and refreshed.
+
+See [RELEASE.md](RELEASE.md) for the pre-deployment checklist, migration validation and rollback steps. Live deployment, real Discord integration tests, dashboard browser validation and production readiness are still pending.

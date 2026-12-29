@@ -1,5 +1,6 @@
 import os
 import discord
+from core.presentation import make_embed
 from discord import app_commands
 from discord.ext import commands
 from datetime import datetime, timezone
@@ -22,10 +23,10 @@ class WelcomePortalView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="Server Rules", style=discord.ButtonStyle.secondary, emoji="📜", custom_id="btn_welcome_view_rules")
+    @discord.ui.button(label="Server Rules", style=discord.ButtonStyle.secondary, custom_id="btn_welcome_view_rules")
     async def rules_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        embed = discord.Embed(
-            title="📜 Server Directives & Code of Conduct",
+        embed = make_embed(
+            "Server rules",
             description=(
                 "**1. Respect Everyone:** Zero tolerance for toxicity, hate speech, or harassment.\n"
                 "**2. Keep Channels On-Topic:** Use appropriate channels for media, commands, and bots.\n"
@@ -33,16 +34,16 @@ class WelcomePortalView(discord.ui.View):
                 "**4. Respect Discord ToS:** Follow all Discord Community Guidelines.\n"
                 "**5. Staff Authority:** Decisions made by Administrators and Directors are final."
             ),
-            color=discord.Color.from_rgb(88, 101, 242)
+            section="Welcome"
         )
-        embed.set_footer(text="Project-Edith • Moderation Protocols")
+        embed.set_footer(text="EDITH • Server rules")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @discord.ui.button(label="Channel Directory", style=discord.ButtonStyle.secondary, emoji="🧭", custom_id="btn_welcome_view_directory")
+    @discord.ui.button(label="Channel Directory", style=discord.ButtonStyle.secondary, custom_id="btn_welcome_view_directory")
     async def directory_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         guild = interaction.guild
-        embed = discord.Embed(
-            title="🧭 Server Navigation Directory",
+        embed = make_embed(
+            "Channel guide",
             description=(
                 f"Welcome to **{guild.name}**! Quick navigation links:\n\n"
                 f"• **💬 General Lounge:** Main discussion & hangout hub.\n"
@@ -51,24 +52,24 @@ class WelcomePortalView(discord.ui.View):
                 f"• **🛠️ Support Desk:** Open a private ticket with staff at any time.\n"
                 f"• **🏷️ Identity Studio:** Customize your nickname and cosmetic colors."
             ),
-            color=discord.Color.teal()
+            section="Welcome"
         )
-        embed.set_footer(text="Project-Edith • Community Map")
+        embed.set_footer(text="EDITH • Channel guide")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @discord.ui.button(label="Operative Roles", style=discord.ButtonStyle.success, emoji="🎨", custom_id="btn_welcome_view_roles")
+    @discord.ui.button(label="Roles and perks", style=discord.ButtonStyle.success, custom_id="btn_welcome_view_roles")
     async def roles_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        embed = discord.Embed(
-            title="🎨 Roles, Perks & Progression",
+        embed = make_embed(
+            "Roles and perks",
             description=(
                 "• **Rank Milestones:** Chat and stay in voice to hit Levels **5, 10, 25, and 50** for exclusive roles!\n"
                 "• **Server Boosters:** Enjoy an automatic **1.5x XP Multiplier** on all activities.\n"
                 "• **Bump Pings:** Administrator-managed access and notifications for DISBOARD bump reminders. Check `.bumpstatus` anytime.\n"
-                "• **Revive Alerts:** Opt-in via `.revive` to participate in surprise discussion topics."
+                "• **Revive Alerts:** Opt in using the Revive alerts button on a chat revive message."
             ),
-            color=discord.Color.gold()
+            section="Welcome"
         )
-        embed.set_footer(text="Project-Edith • Rank Progression")
+        embed.set_footer(text="EDITH • Roles and perks")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
@@ -82,15 +83,15 @@ class Welcome(commands.Cog):
         self.bot.add_view(self.portal_view)
 
     def create_welcome_embed(self, guild: discord.Guild) -> discord.Embed:
-        embed = discord.Embed(
-            title=f"🌐 WELCOME TO {guild.name.upper()}!",
+        embed = make_embed(
+            f"Welcome to {guild.name}",
             description=(
                 f"Welcome to **{guild.name}** — your premiere destination for community hangouts, "
                 f"gaming lobbies, active voice lounges, exclusive giveaways, and events!\n\n"
                 f"Whether you're looking to squad up for games, share media, earn XP milestones, or relax in voice, "
                 f"you have found your new digital home."
             ),
-            color=discord.Color.from_rgb(0, 168, 252),
+            section="Welcome",
             timestamp=datetime.now(timezone.utc)
         )
 
@@ -106,7 +107,7 @@ class Welcome(commands.Cog):
             embed.set_image(url=banner_url)
 
         embed.add_field(
-            name="💬 1. Community & Hangouts",
+            name="Community",
             value=(
                 "Join our public text lounges to chat about hobbies, tech, music, and daily life. "
                 "Active conversation spawns **Random XP Drops (10–1000 XP)** that you can claim in real time!"
@@ -115,7 +116,7 @@ class Welcome(commands.Cog):
         )
 
         embed.add_field(
-            name="🎮 2. Gaming Lobbies & Voice Chats",
+            name="Voice and gaming",
             value=(
                 "Jump into open **Voice Lounges** to stream gameplay, listen to music, or hop into co-op matches. "
                 "Earning voice time grants passive **10 XP per minute** toward your operative rank!"
@@ -124,7 +125,7 @@ class Welcome(commands.Cog):
         )
 
         embed.add_field(
-            name="🎁 3. Giveaways & Exclusive Rewards",
+            name="Events and rewards",
             value=(
                 "We host regular community giveaways, Discord Nitro drops, and custom server perks. "
                 "**Server Boosters** receive an automatic **1.5x XP Boost** across chat and voice channels."
@@ -133,7 +134,7 @@ class Welcome(commands.Cog):
         )
 
         embed.add_field(
-            name="🛠️ 4. Identity Studio & Assistance",
+            name="Profile and support",
             value=(
                 "• **Level 10+ Nicknames:** Unlock custom alias modification in our Identity Studio.\n"
                 "• **Birthday Tracking:** Register your birthday to receive an automated celebration.\n"
@@ -143,7 +144,7 @@ class Welcome(commands.Cog):
         )
 
         embed.set_footer(
-            text=f"Project-Edith • Operational Gateway | Total Operatives: {guild.member_count}",
+            text=f"EDITH • Members: {guild.member_count}",
             icon_url=guild.icon.url if guild.icon else None
         )
         return embed
@@ -170,22 +171,22 @@ class Welcome(commands.Cog):
         if not channel:
             return
 
-        embed = discord.Embed(
-            title="👋 New Operative Arrived!",
+        embed = make_embed(
+            "New member",
             description=(
                 f"Welcome {member.mention} to **{guild.name}**!\n\n"
                 f"• Check out our server rules and navigation directory below.\n"
                 f"• Level up by joining text chats and voice lounges!\n"
                 f"• You are member **#{guild.member_count}**."
             ),
-            color=discord.Color.from_rgb(0, 168, 252),
+            section="Welcome",
             timestamp=datetime.now(timezone.utc)
         )
         embed.set_thumbnail(url=member.display_avatar.url)
-        embed.set_footer(text="Project-Edith • Arrival Protocol")
+        embed.set_footer(text="EDITH • Welcome")
 
         try:
-            await channel.send(content=f"Welcome {member.mention}!", embed=embed, view=self.portal_view)
+            await channel.send(content=member.mention, embed=embed, view=self.portal_view, allowed_mentions=discord.AllowedMentions(users=[member], roles=False, everyone=False))
         except Exception as e:
             print(f"[WELCOME JOIN ERROR] {e}")
 
