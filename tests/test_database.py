@@ -7,6 +7,8 @@ import sqlite3
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock, MagicMock
+import discord
 
 from core.database import create_snapshot, initialize_database, restore_database, validate_database
 
@@ -43,6 +45,30 @@ class Bot:
 def message(author, source):
     return SimpleNamespace(author=SimpleNamespace(id=author), webhook_id=None,
                            attachments=[Attachment(source)], created_at=datetime.now(timezone.utc))
+
+
+def vault_bot(messages, *, source=None, private=True, guild_id=42):
+    bot = Bot()
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.guild = SimpleNamespace(id=guild_id)
+    channel.overwrites_for.return_value = discord.PermissionOverwrite(view_channel=not private)
+    async def history(limit):
+        for item in messages[:limit]:
+            yield item
+    channel.history = history
+    channel.fetch_message = AsyncMock(return_value=source)
+    bot.channel = channel
+    bot.fetch_guild = AsyncMock(return_value=SimpleNamespace(
+        id=guild_id, default_role=SimpleNamespace(id=guild_id)))
+    bot.application_info = AsyncMock(return_value=SimpleNamespace(
+        team=None, owner=SimpleNamespace(id=9999)))
+    return bot
+
+
+def numbered(author, source, mid):
+    msg = message(author, source)
+    msg.id = mid
+    return msg
 
 
 class DatabaseTests(unittest.TestCase):
@@ -139,6 +165,88 @@ class DatabaseTests(unittest.TestCase):
             snap = Path(create_snapshot(self.path))
             self.addCleanup(snap.unlink, missing_ok=True)
             self.assertEqual(self.xp(snap), 101)
+
+    def test_owner_legacy_import_migrates_and_preserves_original_file(self):
+        old = self.path.with_name("legacy.db")
+        with closing(sqlite3.connect(old)) as conn:
+            conn.execute("CREATE TABLE levels(user_id INTEGER PRIMARY KEY,user_name TEXT,xp INTEGER DEFAULT 0,level INTEGER DEFAULT 1,messages_count INTEGER DEFAULT 0,voice_minutes INTEGER DEFAULT 0)")
+            conn.execute("INSERT INTO levels VALUES(123,'member',87,2,10,5)")
+            conn.commit()
+        original = old.read_bytes()
+        upload = numbered(9999, old, 100)
+        bot = vault_bot([upload], source=upload)
+        report = asyncio.run(restore_database(bot, self.path, 999,
+            operator_guild_id=42, import_message_id=100, require_restore=True, legacy_guild_id=77))
+        self.assertTrue(report["imported"])
+        self.assertEqual(old.read_bytes(), original)
+        with closing(sqlite3.connect(self.path)) as conn:
+            self.assertEqual(conn.execute("SELECT guild_id,user_id,xp FROM levels").fetchall(),[(77,123,87)])
+        bot.channel.fetch_message.assert_awaited_once_with(100)
+
+    def test_later_bot_snapshot_preferred_to_old_import(self):
+        good = self.path.with_name("new.db")
+        self.seed(good)
+        newer = numbered(1234, good, 101)
+        bot = vault_bot([newer])
+        report = asyncio.run(restore_database(bot,self.path,999,operator_guild_id=42,
+            import_message_id=100, require_restore=True, legacy_guild_id=77))
+        self.assertTrue(report["success"])
+        self.assertFalse(report["imported"])
+        self.assertEqual(self.xp(self.path),87)
+        bot.channel.fetch_message.assert_not_awaited()
+
+    def test_import_rejects_nonowner_and_webhook(self):
+        good = self.path.with_name("legacy.db")
+        self.seed(good)
+        for author,webhook in ((777, None),(9999, 55)):
+            with self.subTest(author=author,webhook=webhook):
+                upload=numbered(author,good,100)
+                upload.webhook_id=webhook
+                bot=vault_bot([upload],source=upload)
+                with self.assertRaises(RuntimeError):
+                    asyncio.run(restore_database(bot,self.path,999,operator_guild_id=42,
+                        import_message_id=100,legacy_guild_id=77))
+                self.assertFalse(self.path.exists())
+
+    def test_import_rejects_public_or_wrong_vault(self):
+        good = self.path.with_name("legacy.db")
+        self.seed(good)
+        upload=numbered(9999,good,100)
+        for private,guild_id in ((False,42),(True,43)):
+            with self.subTest(private=private,guild_id=guild_id):
+                bot=vault_bot([upload],source=upload,private=private,guild_id=guild_id)
+                with self.assertRaises(RuntimeError):
+                    asyncio.run(restore_database(bot,self.path,999,operator_guild_id=42,
+                        import_message_id=100,legacy_guild_id=77))
+                self.assertFalse(self.path.exists())
+
+    def test_import_rejects_corrupt_and_multiple_files(self):
+        bad=self.path.with_name("bad.db")
+        bad.write_bytes(b"corrupt")
+        upload=numbered(9999,bad,100)
+        for count in (1,2):
+            upload.attachments=[Attachment(bad)]*count
+            bot=vault_bot([upload],source=upload)
+            with self.assertRaises(RuntimeError):
+                asyncio.run(restore_database(bot,self.path,999,operator_guild_id=42,
+                    import_message_id=100,legacy_guild_id=77))
+            self.assertFalse(self.path.exists())
+            self.assertFalse(list(self.path.parent.glob(".edith-restore-*")))
+
+    def test_strict_restore_refuses_empty_or_missing_channel(self):
+        with self.assertRaises(RuntimeError):
+            asyncio.run(restore_database(Bot(),self.path,0,require_restore=True))
+        with self.assertRaises(RuntimeError):
+            asyncio.run(restore_database(vault_bot([]),self.path,999,
+                operator_guild_id=42,require_restore=True))
+        self.assertFalse(self.path.exists())
+
+    def test_existing_db_never_overwritten_by_import(self):
+        self.seed(self.path)
+        bot=Bot()
+        report=asyncio.run(restore_database(bot,self.path,999,import_message_id=100))
+        self.assertTrue(report["local"])
+        self.assertEqual(self.xp(self.path),87)
 
     def test_future_schema_rejected_without_edit(self):
         self.seed(self.path)

@@ -32,6 +32,8 @@ COMMAND_PREFIXES = tuple(dict.fromkeys((DEFAULT_PREFIX, ".", ";")))
 LEGACY_GUILD_ID = get_env_int("LEGACY_GUILD_ID", 0)
 # Central vault belongs to the operator; never configurable by a guild admin.
 BACKUP_CHANNEL_ID = get_env_int("BACKUP_CHANNEL_ID", 0)
+BACKUP_IMPORT_MESSAGE_ID = get_env_int("BACKUP_IMPORT_MESSAGE_ID", 0)
+BACKUP_REQUIRE_RESTORE = os.getenv("BACKUP_REQUIRE_RESTORE", "0").strip().lower() in ("1", "true", "yes", "on")
 OPERATOR_BACKUP_GUILD_ID = get_env_int("OPERATOR_BACKUP_GUILD_ID", 0)
 COMMANDS_CHANNEL_ID = get_env_int("COMMANDS_CHANNEL_ID", 0)
 AUDIT_LOGS_CHANNEL_ID = get_env_int("AUDIT_LOGS_CHANNEL_ID", 0)

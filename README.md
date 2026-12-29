@@ -193,3 +193,22 @@ The dashboard publishes `/terms` and `/privacy` without sign-in and links both n
 Before public launch, set `EDITH_CONTACT_EMAIL` to an operator-monitored email address intended for public display. Review and approve the notices, including the actual hosting provider, data retention and third-party processing arrangements. No contact email or live domain is hard-coded. When the dashboard is deployed over HTTPS, copy its actual origin plus `/terms` and `/privacy` into the Discord Developer Portal. The links do not work when the dashboard is stopped or disabled.
 
 The notices describe the current code, not a guarantee of legal compliance. The operator must establish and test a private identity-verification and data-access/correction/deletion workflow, including SQLite records, Discord logs, operator backups and service-provider copies. Check for encryption at rest, service-provider agreements, applicable international transfers and applicable local legal obligations; adjust the notice and actual retention controls accordingly. Do not enable App Discovery until the operator has reviewed the policies and fulfilled these requirements. See [Discord Developer Terms](https://support-dev.discord.com/hc/en-us/articles/8562894815383-Discord-Developer-Terms-of-Service) and [Discord Developer Policy](https://support-dev.discord.com/hc/en-us/articles/8563934450327-Discord-Developer-Policy).
+
+## Automatic recovery from an operator-uploaded legacy backup
+
+Use this only for a deliberate migration to a new private backup vault. Stop the previous EDITH service first and retain independent copies of the old database and any newer active database. Upload the standalone SQLite `.db` snapshot using the Discord account that owns the EDITH application (or its developer team). Do not upload a live SQLite database without its committed WAL data; use a valid snapshot. Keep the operator vault private to yourself and the bot, explicitly deny View Channel to @everyone, and review every role/member override.
+
+Set these hosting environment variables:
+
+| Variable | Purpose |
+| --- | --- |
+| `BACKUP_CHANNEL_ID` | New vault text channel ID |
+| `OPERATOR_BACKUP_GUILD_ID` | Dedicated private vault guild ID |
+| `BACKUP_IMPORT_MESSAGE_ID` | Exact Discord message ID of your manually uploaded .db file |
+| `BACKUP_REQUIRE_RESTORE` | Set to `1` for Discord-only recovery; refuse to initialize an empty database if no trusted backup is available |
+| `LEGACY_GUILD_ID` | Original community server ID for assigning legacy records |
+| `DB_PATH` | A new, unused database path during migration; leave existing databases intact |
+
+The selected message must contain exactly one .db attachment and must be authored directly by the application owner or team owner, not a webhook. At startup EDITH first retains a valid existing local file. If the path is missing, it checks for newer bot-authored snapshots in the vault, then fetches the exact operator-selected upload, validates and migrates a temporary copy, and installs it atomically without clobbering an existing local file. A corrupt or unauthorized import fails rather than creating an empty database. Never enter an untrusted message ID. The original user-uploaded message is not part of managed backup pruning.
+
+After the first successful migration, inspect record counts and confirm the original guild's XP, birthdays and other records are preserved. Run the owner-only `/backup` (or `.backup`); verify the uploaded bot-authored snapshot and test restore in an isolated instance. Then clear `BACKUP_IMPORT_MESSAGE_ID` (set to 0) to prevent fallback to the older manual upload, while keeping `BACKUP_REQUIRE_RESTORE=1` for Discord-only backup recovery. For Render, do not remove a persistent disk until you have validated backup and recovery and retained independent copies. With ephemeral hosting, data committed after the last completed backup can be lost; this is not zero-loss storage. Do not reuse the old database path for a restore unless you have intentionally prepared a separate recovery copy.

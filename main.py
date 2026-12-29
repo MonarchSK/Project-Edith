@@ -238,7 +238,11 @@ class UtilityBot(commands.Bot):
 
     async def restore_database_from_discord(self):
         self.restore_report = await restore_database(
-            self, self.db_path, config.BACKUP_CHANNEL_ID
+            self, self.db_path, config.BACKUP_CHANNEL_ID,
+            operator_guild_id=config.OPERATOR_BACKUP_GUILD_ID,
+            import_message_id=config.BACKUP_IMPORT_MESSAGE_ID,
+            require_restore=config.BACKUP_REQUIRE_RESTORE,
+            legacy_guild_id=config.LEGACY_GUILD_ID,
         )
 
     async def setup_hook(self):

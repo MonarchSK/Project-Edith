@@ -8,6 +8,8 @@ from pathlib import Path
 import sqlite3
 import tempfile
 
+import discord
+
 from core.schema import BASE_SCHEMA
 from core.bump_rewards import init_bump_schema
 from core.giveaway_store import init_giveaway_schema
@@ -112,20 +114,26 @@ async def open_database(path: str | Path, legacy_guild_id: int = 0):
         raise
 
 
-async def restore_database(bot, path: str | Path, backup_channel_id: int) -> dict:
-    """Keep local storage first; only restore trusted backups into a missing DB."""
+async def restore_database(bot, path: str | Path, backup_channel_id: int, *,
+                           operator_guild_id: int = 0, import_message_id: int = 0,
+                           require_restore: bool = False, legacy_guild_id: int = 0) -> dict:
+    """Keep local storage first; optionally bootstrap a specifically selected owner upload."""
     path = Path(path)
     report = dict(success=False, filename=None, timestamp=None, filesize_kb=0.0,
-                  is_fresh=False, local=False, error=None)
+                  is_fresh=False, local=False, imported=False, error=None)
     if path.exists():
         await asyncio.to_thread(validate_database, path)
         report["local"] = True
         print("[RESTORE] Retained existing local database.")
+        if import_message_id:
+            print("[RESTORE] Explicit import skipped because DB_PATH already exists; use a new path to migrate without overwriting.")
         return report
 
     if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
         raise RuntimeError("Database is missing but SQLite sidecar files exist; recover manually.")
     if not backup_channel_id:
+        if import_message_id or require_restore:
+            raise RuntimeError("Backup recovery is required but no backup channel is configured.")
         report["is_fresh"] = True
         return report
 
@@ -134,36 +142,80 @@ async def restore_database(bot, path: str | Path, backup_channel_id: int) -> dic
     if not callable(getattr(channel, "history", None)):
         raise RuntimeError("Configured backup channel is not readable.")
 
+    if import_message_id or require_restore:
+        # setup_hook runs before the gateway populates the guild cache. Fetch the guild
+        # explicitly and require a direct @everyone deny in the configured text channel.
+        if (not operator_guild_id or not isinstance(channel, discord.TextChannel)
+                or channel.guild.id != operator_guild_id):
+            raise RuntimeError("Backup recovery requires the configured private operator vault.")
+        vault = await bot.fetch_guild(operator_guild_id)
+        if (vault.id != operator_guild_id or not vault.default_role
+                or channel.overwrites_for(vault.default_role).view_channel is not False):
+            raise RuntimeError("Backup vault must explicitly deny View Channel to @everyone.")
+        if import_message_id and not legacy_guild_id:
+            raise RuntimeError("Set LEGACY_GUILD_ID before importing an old database.")
+
+    async def install(message, attachment, *, imported=False):
+        fd, tmp = tempfile.mkstemp(prefix=".edith-restore-", suffix=".db", dir=path.parent)
+        os.close(fd)
+        try:
+            await attachment.save(tmp)
+            await asyncio.to_thread(validate_database, tmp)
+            if imported:
+                # Complete migration on the temporary copy before installing it.
+                await asyncio.to_thread(initialize_database, tmp, legacy_guild_id)
+            # No-clobber installation: never replace an existing local database.
+            os.link(tmp, path)
+        except FileExistsError:
+            raise RuntimeError("Local database appeared during recovery; refusing to overwrite.")
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        report.update(success=True, imported=imported, filename=attachment.filename,
+                      timestamp=message.created_at.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                      filesize_kb=round(path.stat().st_size / 1024, 2))
+        return report
+
     rejected = 0
     scanned = 0
     async for message in channel.history(limit=100):
         scanned += 1
+        # An explicit import is a cutover boundary. Prefer bot snapshots posted after it.
+        if import_message_id and message.id <= import_message_id:
+            break
         if message.author.id != bot.user.id or getattr(message, "webhook_id", None):
             continue
         for attachment in message.attachments:
             if not attachment.filename.lower().endswith(".db"):
                 continue
-            fd, tmp = tempfile.mkstemp(prefix=".edith-restore-", suffix=".db", dir=path.parent)
-            os.close(fd)
             try:
-                await attachment.save(tmp)
-                await asyncio.to_thread(validate_database, tmp)
-                # Atomic no-clobber installation. The temporary file is on the same filesystem.
-                os.link(tmp, path)
-            except FileExistsError:
-                raise RuntimeError("Local database appeared during recovery; refusing to overwrite.")
+                await install(message, attachment)
             except (OSError, sqlite3.Error, ValueError) as exc:
                 rejected += 1
                 print(f"[RESTORE] Rejected snapshot {attachment.filename}: {type(exc).__name__}")
                 continue
-            finally:
-                Path(tmp).unlink(missing_ok=True)
-            report.update(success=True, filename=attachment.filename,
-                          timestamp=message.created_at.strftime("%Y-%m-%d %H:%M:%S UTC"),
-                          filesize_kb=round(path.stat().st_size / 1024, 2))
             print(f"[RESTORE] Recovered validated backup; skipped {rejected} invalid candidate(s).")
             return report
-    if rejected or scanned >= 100:
+
+    if import_message_id:
+        if rejected or scanned >= 100:
+            raise RuntimeError("Newer recovery candidates were invalid or the recovery window was exhausted; refusing stale import.")
+        # Fetch only the precise message ID selected through operator environment settings.
+        source = await channel.fetch_message(import_message_id)
+        app = await bot.application_info()
+        owner_id = app.team.owner_id if app.team else app.owner.id
+        if source.id != import_message_id or source.author.id != owner_id or getattr(source, "webhook_id", None):
+            raise RuntimeError("Selected backup must be uploaded directly by the application owner or team owner.")
+        attachments = [a for a in source.attachments if a.filename.lower().endswith(".db")]
+        if len(attachments) != 1:
+            raise RuntimeError("Selected backup message must contain exactly one .db attachment.")
+        try:
+            await install(source, attachments[0], imported=True)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            raise RuntimeError("Selected backup failed SQLite validation or migration; no database was installed.") from exc
+        print("[RESTORE] Imported and migrated the selected operator backup.")
+        return report
+
+    if rejected or scanned >= 100 or require_restore:
         raise RuntimeError("No valid trusted backup found in the recovery window; refusing to start empty.")
     report["is_fresh"] = True
     return report
