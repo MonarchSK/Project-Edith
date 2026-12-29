@@ -18,13 +18,13 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
             async with bot:
                 with patch.object(bot.tree, "sync", new=AsyncMock(return_value=[])):
                     await bot.setup_hook()
-                    self.assertEqual(len(bot.cogs), 24)
+                    self.assertEqual(len(bot.cogs), 25)
                     self.assertTrue(all(v == "OK" for v in bot.cog_load_status.values()))
                     self.assertIsNotNone(bot.guild_settings)
-                    for name in ("help", "sync", "rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo"):
+                    for name in ("help", "sync", "rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo", "rolesetup", "roleclean", "rolemanage", "panel", "updatepanel"):
                         self.assertIsNotNone(bot.get_command(name), name)
                     names = {command.name for command in bot.tree.get_commands()}
-                    self.assertTrue({"rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo"}.issubset(names))
+                    self.assertTrue({"rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo", "rolesetup", "roleclean", "rolemanage", "panel", "updatepanel"}.issubset(names))
                     self.assertTrue({"help", "version", "terms", "privacy"}.issubset(names))
                     self.assertIsNotNone(bot.get_command("version"))
                     directory_embed = await generate_command_directory_embed(
@@ -38,6 +38,16 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
                     for cmd in bot.commands:
                         if not cmd.hidden:
                             self.assertIn(f"`.{cmd.name}`", contents)
+                    from core.command_panel import panel_pages, page_embed, CommandPanel
+                    pages = panel_pages(bot)
+                    self.assertEqual(set(name for _,_,items in pages for name in items),
+                                     names | {c.name for c in bot.commands if not c.hidden})
+                    self.assertLessEqual(len(pages),25)
+                    self.assertTrue(CommandPanel(bot).is_persistent())
+                    for key,_,items in pages:
+                        page=await page_embed(bot, SimpleNamespace(id=1001,name="Chill-Verse"),key)
+                        self.assertLessEqual(len(page),6000)
+                        self.assertEqual({f.name for f in page.fields},set(items))
                     self.assertNotIn("bump", names)
                     self.assertIsNotNone(bot.get_command("bump"))
                     # Exercise real cog database paths for the same member in two guilds.

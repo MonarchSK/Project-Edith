@@ -13,6 +13,7 @@ from core.database import open_database, restore_database
 from core.settings import GuildSettings
 from core.routing import configured_channel, guild_prefixes, resolve_prefix, private_log_channel, dedicated_backup_guild
 from core.presentation import make_embed
+from core.command_panel import CommandPanel, panel_home, command_groups
 from core.version import VERSION
 
 DB_PATH = getattr(config, "DB_PATH", "bot_database.db")
@@ -37,19 +38,8 @@ async def generate_command_directory_embed(bot: commands.Bot, guild: discord.Gui
         "Commands marked with both forms support either. Staff and feature-specific restrictions still apply.",
         section=f"Commands • {VERSION}",
     )
-    sections = {
-        "Community": ("AFK", "Birthdays", "Confessions", "ColorRoles", "Nicknames", "Welcome"),
-        "Activity": ("Leveling", "Bumping", "Revive"),
-        "Events": ("Giveaways", "Announcements"),
-        "Voice & music": ("Music", "PrivateVC"),
-        "Support & safety": ("Tickets", "Moderation", "AutoMod", "AuditLogs"),
-        "AI & dashboard": ("AIAssistant", "WebDashboard"),
-        "Server administration": ("ServerSettings", "SecuritySetup", "ServerAudit", "LayoutSetup", "DiscordMemoryBackup"),
-    }
-    slash_commands = {c.name: c for c in bot.tree.get_commands()}
+    groups, all_prefix, slash_commands = command_groups(bot)
     slash = set(slash_commands)
-    listed = set()
-    all_prefix = {c.name: c for c in bot.commands if not c.hidden}
     def render(names):
         items = []
         for name in sorted(names):
@@ -71,17 +61,8 @@ async def generate_command_directory_embed(bot: commands.Bot, guild: discord.Gui
                 chunk = candidate
         if chunk:
             embed.add_field(name=label, value=chunk, inline=False)
-    for label, cog_names in sections.items():
-        names = {name for name, command in all_prefix.items()
-                 if command.cog_name in cog_names}
-        names.update(name for name, command in slash_commands.items()
-                     if getattr(getattr(command, "binding", None), "qualified_name", None) in cog_names)
-        if names:
-            add_section(label, names)
-            listed.update(names)
-    remaining = (set(all_prefix) | slash) - listed
-    if remaining:
-        add_section("Other commands", remaining)
+    for label, names in groups.items():
+        add_section(label, names)
     return embed
 
 
@@ -142,14 +123,14 @@ async def update_command_channel_panel(bot: commands.Bot, guild: discord.Guild, 
     if not perms.send_messages or not perms.embed_links:
         return False, f"Missing Send Messages or Embed Links permissions in #{channel.name}."
 
-    embed = await generate_command_directory_embed(bot, guild)
+    embed = await panel_home(bot, guild)
+    view = CommandPanel(bot)
 
     try:
         target_msg = None
 
         try:
-            pins = await channel.pins()
-            for p in pins:
+            async for p in channel.pins():
                 if p.author == bot.user and p.embeds:
                     title = p.embeds[0].title or ""
                     if any(term in title for term in ["Active Command Roster", "Command Matrix", "Command Roster", "EDITH command directory"]):
@@ -167,10 +148,10 @@ async def update_command_channel_panel(bot: commands.Bot, guild: discord.Guild, 
                         break
 
         if target_msg:
-            await target_msg.edit(embed=embed)
+            await target_msg.edit(embed=embed, view=view)
             return True, f"Successfully edited existing command panel in #{channel.name} (ID: `{target_msg.id}`)."
         else:
-            new_msg = await channel.send(embed=embed)
+            new_msg = await channel.send(embed=embed, view=view)
             if perms.manage_messages:
                 try:
                     await new_msg.pin(reason="Persistent Command Roster")
@@ -224,6 +205,7 @@ class UtilityBot(commands.Bot):
         self.boot_start_time = time.time()
         self.cog_load_status = {}
         self.slash_sync_count = 0
+        self.slash_command_ids = {}
         self.restore_report = {
             "success": False,
             "filename": None,
@@ -267,10 +249,13 @@ class UtilityBot(commands.Bot):
                                 print(f"[COG ERROR] Failed loading {cog_name}: {e}", file=sys.stderr)
             self._extensions_loaded = True
 
+        self.add_view(CommandPanel(self))
+
         # Global slash command sync
         try:
             synced = await self.tree.sync()
             self.slash_sync_count = len(synced)
+            self.slash_command_ids = {c.name: c.id for c in synced}
             print(f"[SLASH] Globally synced {len(synced)} slash commands.")
         except Exception as e:
             self.slash_sync_count = -1
@@ -404,6 +389,13 @@ class UtilityBot(commands.Bot):
 
         for guild in self.guilds:
             try:
+                manager=self.get_cog("RoleManager")
+                if manager:
+                    result=await manager.startup(guild)
+                    print(f"[ROLE SETUP in {guild.id}] {result}")
+            except Exception as e:
+                print(f"[ROLE SETUP ERROR in {guild.id}] {type(e).__name__}")
+            try:
                 success, msg = await update_command_channel_panel(self, guild)
                 print(f"[AUTO-PANEL in {guild.name}] {msg}")
             except Exception as e:
@@ -467,11 +459,13 @@ class UtilityBot(commands.Bot):
 bot = UtilityBot()
 
 
-@bot.command(name="updatepanel", aliases=["refreshpanel", "fixpanel"])
+@bot.hybrid_command(name="updatepanel", aliases=["refreshpanel", "fixpanel"], description="Administrator: refresh the command center in your configured channel.")
+@commands.guild_only()
 @commands.has_permissions(administrator=True)
 async def manual_update_panel(ctx: commands.Context):
     """Forces an immediate refresh of the command directory in the bot commands channel."""
-    msg = await ctx.send("⏳ Locating commands channel and refreshing panel...")
+    await ctx.defer(ephemeral=True)
+    msg = await ctx.send("Locating commands channel and refreshing panel...", ephemeral=True)
     success, detail = await update_command_channel_panel(bot, ctx.guild, create=True)
     if success:
         await msg.edit(content=f"✅ **Panel Updated:** {detail}")
@@ -488,6 +482,7 @@ async def instant_sync(ctx: commands.Context):
         bot.tree.clear_commands(guild=ctx.guild)
         await bot.tree.sync(guild=ctx.guild)
         synced = await bot.tree.sync()
+        bot.slash_command_ids = {c.name: c.id for c in synced}
 
         success, detail = await update_command_channel_panel(bot, ctx.guild)
 
@@ -505,15 +500,23 @@ async def instant_sync(ctx: commands.Context):
 @bot.command(name="list", aliases=["commands", "help"])
 async def list_commands(ctx: commands.Context):
     """Generates an on-demand command directory embed in the active channel."""
-    embed = await generate_command_directory_embed(bot, ctx.guild)
-    await ctx.send(embed=embed)
+    embed = await panel_home(bot, ctx.guild)
+    await ctx.send(embed=embed, view=CommandPanel(bot))
 
 
 @bot.tree.command(name="help", description="View EDITH's command directory.")
 async def slash_help(interaction: discord.Interaction):
     await interaction.response.send_message(
-        embed=await generate_command_directory_embed(bot, interaction.guild), ephemeral=True)
+        embed=await panel_home(bot, interaction.guild), view=CommandPanel(bot), ephemeral=True)
 
+
+@bot.hybrid_command(name="panel", description="Open the interactive EDITH command center.")
+@commands.guild_only()
+async def command_panel(ctx):
+    from core.routing import is_backup_channel
+    if dedicated_backup_guild(ctx.guild.id) or is_backup_channel(ctx.channel):
+        return await ctx.send("Command center is unavailable here.", ephemeral=True)
+    await ctx.send(embed=await panel_home(bot, ctx.guild), view=CommandPanel(bot), ephemeral=True)
 
 @bot.hybrid_command(name="version", description="Show the current EDITH release.")
 async def version_command(ctx: commands.Context):

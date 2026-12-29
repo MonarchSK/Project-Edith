@@ -1,0 +1,277 @@
+"""Owner-approved additive role provisioning and conservative, explicit role cleanup."""
+import asyncio
+import json
+import secrets
+import sqlite3
+import time
+from collections import defaultdict
+
+import discord
+from discord.ext import commands
+import config
+from core.onboarding import safe_member_role
+from core.routing import dedicated_backup_guild, is_backup_channel
+from core.security import STAFF_TIERS, manageable_role, safe_self_role, private_security_log
+from cogs.leveling import MILESTONE_ROLES
+
+PROTECTED_NAMES = {"administrator", "mod", "head mod", "owner", "co-owner", "management",
+                   "staff", "server booster", "nitro booster", "booster", "bots", "bot"}
+
+def role_specs(guild):
+    revive = "Chat Revive" if guild.id == config.LEGACY_GUILD_ID else config.REVIVE_ROLE_NAME
+    specs = {config.MEMBER_ROLE_NAME: 0, config.BUMP_PING_ROLE_NAME: 0, revive: 0,
+             config.LEVEL_UP_PING_ROLE_NAME: 0}
+    specs.update({name: color for name,color in MILESTONE_ROLES.values()})
+    specs.update({name: color for name,(color,_) in config.COLOR_PALETTE.items()})
+    specs.update({name: 0 for name in STAFF_TIERS})
+    return {name: color for name,color in specs.items() if name}
+
+def protected_names(guild):
+    return {n.casefold() for n in (*role_specs(guild), *PROTECTED_NAMES,
+        "Chat Revive", config.REVIVE_ROLE_NAME, config.DIRECTOR_ROLE_NAME)}
+
+def owner_request(ctx):
+    return bool(ctx.guild and ctx.author.id == ctx.guild.owner_id
+                and not dedicated_backup_guild(ctx.guild.id) and not is_backup_channel(ctx.channel))
+
+def cleanup_eligible(role, guild, member_count, referenced, *, allow_assigned=False):
+    name = role.name.casefold()
+    return (manageable_role(role, guild) and role.tags is None
+            and not role.permissions.value and not role.hoist and not role.mentionable
+            and (member_count == 0 or (allow_assigned and isinstance(member_count,int) and member_count > 0)) and role.id not in referenced
+            and name not in protected_names(guild) and not name.startswith("custom #")
+            and not any(x in name for x in ("boost", "staff", "admin", "moderator", "director", "bot", "management")))
+
+def fingerprint(role):
+    return (role.id,role.name,role.position,role.color.value,role.permissions.value,role.hoist,role.mentionable)
+
+def collect_ids(value, out):
+    if isinstance(value, dict):
+        for k,v in value.items():
+            collect_ids(k,out); collect_ids(v,out)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            collect_ids(item,out)
+    elif not isinstance(value,bool) and (isinstance(value,int) or isinstance(value,str) and value.isdecimal()):
+        out.add(int(value))
+
+class RoleManager(commands.Cog):
+    def __init__(self,bot):
+        self.bot=bot
+        self.locks=defaultdict(asyncio.Lock)
+        self.previews={}
+
+    def mark_dirty(self):
+        backup=self.bot.get_cog("DiscordMemoryBackup")
+        if backup:
+            backup.mark_dirty(reason="Role management")
+
+    async def provision(self,guild):
+        """Create missing roles; never delete, reorder, grant or change native privileges."""
+        if dedicated_backup_guild(guild.id) or not guild.me or not guild.me.guild_permissions.manage_roles:
+            return "Skipped: EDITH needs Manage Roles."
+        async with self.locks[guild.id]:
+            roles=await guild.fetch_roles()
+            existing=defaultdict(list)
+            for role in roles:
+                existing[role.name.casefold()].append(role)
+            mapping=await self.bot.guild_settings.get(guild.id,"staff_roles",{})
+            mapping=dict(mapping or {})
+            managed=await self.bot.guild_settings.get(guild.id,"edith_role_ids",[])
+            managed=set(managed or [])
+            created=[]; issues=[]
+            updates={}
+            for name,color in role_specs(guild).items():
+                key=name.casefold()
+                if len(existing[key])>1:
+                    issues.append(f"{name}: duplicate names")
+                    continue
+                # Respect an explicitly selected ping role even if its name differs.
+                setting = "bump_role" if name==config.BUMP_PING_ROLE_NAME else "revive_role" if name in ("Chat Revive",config.REVIVE_ROLE_NAME) else None
+                selected=await self.bot.guild_settings.get(guild.id,setting) if setting else None
+                if selected is not None:
+                    role=next((r for r in roles if r.id==selected),None)
+                    if not role:
+                        issues.append(f"{name}: selected role missing, use /securitypingrole")
+                        continue
+                elif existing[key]:
+                    role=existing[key][0]
+                else:
+                    try:
+                        role=await guild.create_role(name=name,permissions=discord.Permissions.none(),
+                            color=discord.Color(color),mentionable=False,hoist=False,reason="EDITH owner-enabled role setup")
+                    except discord.HTTPException:
+                        issues.append(f"{name}: creation failed")
+                        continue
+                    roles.append(role); existing[key].append(role); created.append(name)
+                if name in STAFF_TIERS:
+                    if not role.managed and not role.is_default():
+                        # Preserve explicit mappings; new staff roles have zero native permissions.
+                        mapping.setdefault(str(role.id),STAFF_TIERS[name])
+                    else:
+                        issues.append(f"{name}: integration role preserved")
+                    continue
+                if str(role.id) in mapping:
+                    issues.append(f"{name}: mapped staff role preserved")
+                    continue
+                if name==config.MEMBER_ROLE_NAME:
+                    safe=safe_member_role(role,guild,mapping)
+                else:
+                    safe=safe_self_role(role,guild)
+                    if setting=="bump_role" and not safe:
+                        # Existing bump channel permissions are preserved, not auto-adopted.
+                        issues.append(f"{name}: existing permissions preserved")
+                if not safe:
+                    issues.append(f"{name}: not safe/manageable; kept unchanged")
+                    continue
+                managed.add(role.id)
+                if setting and selected is None:
+                    updates[setting]=role.id
+            # Keep assigned roles and existing mappings even when there is a conflict.
+            updates.update(staff_roles=mapping,edith_role_ids=sorted(managed))
+            await self.bot.guild_settings.set_many(guild.id,updates)
+            self.mark_dirty()
+            return f"Created {len(created)} · Preserved existing roles. " + ("Review: "+ "; ".join(dict.fromkeys(issues)) if issues else "Role setup complete.")
+
+    async def startup(self,guild):
+        if await self.bot.guild_settings.get(guild.id,"role_autosetup",False):
+            return await self.provision(guild)
+        return "Disabled"
+
+    @commands.hybrid_command(name="rolesetup",description="Owner: enable safe automatic role setup or run it now.")
+    @commands.guild_only()
+    async def rolesetup(self,ctx,mode:str="status"):
+        if not owner_request(ctx):
+            return await ctx.send("Server owner only, outside the backup vault.",ephemeral=True)
+        mode=mode.lower()
+        if mode=="status":
+            enabled=await self.bot.guild_settings.get(ctx.guild.id,"role_autosetup",False)
+            return await ctx.send(f"Automatic role provisioning: {'on' if enabled else 'off'}. Modes: enable, disable, run, status.",ephemeral=True)
+        if mode=="disable":
+            async with self.locks[ctx.guild.id]:
+                await self.bot.guild_settings.set(ctx.guild.id,"role_autosetup",False)
+                self.mark_dirty()
+            return await ctx.send("Automatic provisioning disabled. Existing roles kept.",ephemeral=True)
+        if mode not in ("enable","run"):
+            return await ctx.send("Choose enable, disable, run or status.",ephemeral=True)
+        await ctx.defer(ephemeral=True)
+        if mode=="enable":
+            await self.bot.guild_settings.set(ctx.guild.id,"role_autosetup",True)
+            self.mark_dirty()
+        try:
+            result=await self.provision(ctx.guild)
+        except discord.HTTPException:
+            result="Discord refused role setup. Check EDITH's permissions."
+        await ctx.send(result[:1900],ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    async def snapshot(self,guild,target_id=None):
+        """Fetch current Discord state; never assume missing role counts mean zero."""
+        roles=await guild.fetch_roles()
+        channels=await guild.fetch_channels()
+        if not hasattr(guild,"role_member_counts"):
+            raise RuntimeError("Role cleanup requires discord.py 2.7 or later.")
+        counts={role.id: count for role,count in (await guild.role_member_counts()).items()}
+        referenced=set()
+        # A role missing from the gateway cache may have unknown emoji/overwrite references.
+        referenced.update(role.id for role in roles if guild.get_role(role.id) is None)
+        for channel in channels:
+            for target in channel.overwrites:
+                # Preserve all overwrite targets, including uncached roles.
+                referenced.add(target.id)
+        for rule in await guild.fetch_automod_rules():
+            referenced.update(rule.exempt_role_ids)
+        if "COMMUNITY" in guild.features:
+            if not hasattr(guild,"onboarding"):
+                raise RuntimeError("Cannot inspect Discord onboarding.")
+            onboarding=await guild.onboarding()
+            for prompt in onboarding.prompts:
+                for option in prompt.options:
+                    referenced.update(option.role_ids)
+        for emoji in await guild.fetch_emojis():
+            referenced.update(role.id for role in emoji.roles)
+        async with self.bot.db.execute("SELECT setting_value FROM guild_settings WHERE guild_id=?",(guild.id,)) as cur:
+            for (raw,) in await cur.fetchall():
+                collect_ids(json.loads(raw),referenced)
+        async with self.bot.db.execute("SELECT role_id FROM giveaways WHERE guild_id=?",(guild.id,)) as cur:
+            referenced.update(role_id for (role_id,) in await cur.fetchall())
+        return [(r,counts[r.id]) for r in roles
+                if (target_id is None or r.id==target_id)
+                and cleanup_eligible(r,guild,counts.get(r.id),referenced,allow_assigned=target_id is not None)]
+
+    @commands.hybrid_command(name="roleclean",description="Owner: preview unused roles or explicitly select one legacy cosmetic role for deletion.")
+    @commands.guild_only()
+    async def roleclean(self,ctx,confirmation:str="preview",role:discord.Role|None=None):
+        if not owner_request(ctx):
+            return await ctx.send("Server owner only, outside the backup vault.",ephemeral=True)
+        await ctx.defer(ephemeral=True)
+        guild=ctx.guild
+        if role and role.guild.id!=guild.id:
+            return await ctx.send("Choose a role in this server.",ephemeral=True)
+        async with self.locks[guild.id]:
+            try:
+                if confirmation=="preview":
+                    self.previews.pop(guild.id,None)
+                    target_id=role.id if role else None
+                    candidates=(await self.snapshot(guild,target_id))[:15]
+                    if not candidates:
+                        return await ctx.send("No extra roles qualify. Privileged, referenced and system roles are preserved; select an individual unused or purely cosmetic legacy role to review it.",ephemeral=True)
+                    token=secrets.token_hex(4)
+                    self.previews[guild.id]=(ctx.author.id,time.monotonic()+300,token,target_id,[(fingerprint(r),count) for r,count in candidates])
+                    # Limit names and disable mentions. Exact role IDs make the deletion set reviewable.
+                    listing="\n".join(f"{discord.utils.escape_markdown(r.name)[:42]} — `{r.id}` · {count} members" for r,count in candidates)
+                    msg=f"**Proposed irreversible deletion ({len(candidates)} roles):**\n{listing}\n\nSystem, referenced and privileged roles are excluded. Deletion removes the role from every listed member permanently. Review other bot configurations. To confirm within five minutes: `/roleclean confirmation:{token}`. Repeat preview for additional roles."
+                    return await ctx.send(msg[:1950],ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+                pending=self.previews.get(guild.id)
+                if not pending or pending[0]!=ctx.author.id or time.monotonic()>pending[1] or not secrets.compare_digest(confirmation,pending[2]):
+                    return await ctx.send("No matching unexpired preview. Run /roleclean preview first.",ephemeral=True)
+                self.previews.pop(guild.id,None)
+                removed=[]; skipped=[]
+                for expected,expected_count in pending[4]:
+                    # Re-fetch before EACH deletion; stop if Discord cannot verify safety.
+                    fresh=next((r for r,count in await self.snapshot(guild,pending[3]) if fingerprint(r)==expected and count==expected_count),None)
+                    if fresh is None:
+                        skipped.append(expected[0]); continue
+                    try:
+                        await fresh.delete(reason=f"Owner-approved EDITH cleanup {ctx.author.id}")
+                        removed.append(fresh.id)
+                    except discord.HTTPException:
+                        skipped.append(expected[0])
+                await private_security_log(self.bot,guild,"Role cleanup",f"Owner: {ctx.author.id}\nDeleted: {removed}\nSkipped: {skipped}")
+                await ctx.send(f"Deleted {len(removed)} roles; skipped {len(skipped)} changed or inaccessible roles. No other roles were deleted.",ephemeral=True)
+            except (discord.HTTPException, RuntimeError, AttributeError, sqlite3.Error, ValueError) as e:
+                print(f"[ROLE CLEAN] verification failed: {type(e).__name__}")
+                await ctx.send("Cleanup stopped because Discord state could not be verified. Review roles before retrying; a confirmed batch may be partially complete.",ephemeral=True)
+
+    @commands.hybrid_command(name="rolemanage",description="Owner: grant or revoke an EDITH-managed role, preserving protected access.")
+    @commands.guild_only()
+    async def rolemanage(self,ctx,member:discord.Member,role:discord.Role,action:str):
+        if not owner_request(ctx) or member.guild.id!=ctx.guild.id or role.guild.id!=ctx.guild.id:
+            return await ctx.send("Server owner only.",ephemeral=True)
+        guild=ctx.guild
+        if action not in ("grant","revoke") or member.bot or member.id==guild.owner_id:
+            return await ctx.send("Choose grant or revoke for a non-bot member other than the owner.",ephemeral=True)
+        await ctx.defer(ephemeral=True)
+        async with self.locks[guild.id]:
+            try:
+                role=await guild.fetch_role(role.id)
+                member=await guild.fetch_member(member.id)
+                staff=await self.bot.guild_settings.get(guild.id,"staff_roles",{})
+                managed=await self.bot.guild_settings.get(guild.id,"edith_role_ids",[])
+                bump=await self.bot.guild_settings.get(guild.id,"bump_role")
+                if role.name.casefold()==config.MEMBER_ROLE_NAME.casefold() or role.id==bump or role.name.casefold()==config.BUMP_PING_ROLE_NAME.casefold():
+                    return await ctx.send("Member is controlled by onboarding; Bump Pings uses /bumpaccess.",ephemeral=True)
+                is_staff=str(role.id) in (staff or {})
+                in_vault=bool(config.OPERATOR_BACKUP_GUILD_ID==guild.id or guild.get_channel(config.BACKUP_CHANNEL_ID))
+                if not manageable_role(role,guild) or (is_staff and in_vault) or (not is_staff and (role.id not in managed or not safe_self_role(role,guild))):
+                    return await ctx.send("Role is protected, unmanaged or unsafe. Staff access in the backup server must be managed directly by the owner in Discord.",ephemeral=True)
+                if action=="grant":
+                    await member.add_roles(role,reason=f"EDITH owner-approved grant {ctx.author.id}")
+                else:
+                    await member.remove_roles(role,reason=f"EDITH owner-approved revoke {ctx.author.id}")
+                await private_security_log(self.bot,guild,"Role management",f"Owner: {ctx.author.id}\nMember: {member.id}\nRole: {role.id}\nAction: {action}")
+                await ctx.send("Role updated.",ephemeral=True)
+            except discord.HTTPException:
+                await ctx.send("Discord refused the role update. Check hierarchy and permissions.",ephemeral=True)
+
+async def setup(bot):
+    await bot.add_cog(RoleManager(bot))

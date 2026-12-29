@@ -1,0 +1,144 @@
+from types import SimpleNamespace
+from unittest import TestCase, IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, MagicMock, patch
+import discord
+from cogs.role_manager import RoleManager, cleanup_eligible, role_specs, fingerprint, collect_ids
+import config
+
+def fake_guild():
+    g=MagicMock(spec=discord.Guild)
+    g.id=123
+    g.owner_id=1
+    g.me.guild_permissions.manage_roles=True
+    g.channels=[]
+    return g
+
+def fake_role(guild,name="Extra",id=100):
+    r=MagicMock(spec=discord.Role)
+    r.guild=guild; r.name=name; r.id=id; r.position=1
+    r.is_default.return_value=False; r.managed=False; r.tags=None
+    r.hoist=False; r.mentionable=False; r.permissions=discord.Permissions.none()
+    r.color=discord.Color.default(); r.__lt__.return_value=True
+    r.delete=AsyncMock()
+    return r
+
+class RoleSafety(TestCase):
+    def test_preserves_assigned_referenced_privileged_and_protected(self):
+        g=fake_guild(); r=fake_role(g)
+        self.assertTrue(cleanup_eligible(r,g,0,set()))
+        self.assertFalse(cleanup_eligible(r,g,1,set()))
+        self.assertTrue(cleanup_eligible(r,g,1,set(),allow_assigned=True))
+        self.assertFalse(cleanup_eligible(r,g,1,{r.id},allow_assigned=True))
+        self.assertFalse(cleanup_eligible(r,g,None,set()))
+        self.assertFalse(cleanup_eligible(r,g,0,{r.id}))
+        r.permissions=discord.Permissions(manage_messages=True)
+        self.assertFalse(cleanup_eligible(r,g,0,set()))
+        r.permissions=discord.Permissions.none()
+        for name in ("Member","Director","Chat Revive","Gold Operative","Bump Pings","Custom #123456","Booster"):
+            r.name=name
+            self.assertFalse(cleanup_eligible(r,g,0,set()),name)
+        r.name="Extra";r.managed=True
+        self.assertFalse(cleanup_eligible(r,g,0,set()))
+
+    def test_setting_references(self):
+        refs=set(); collect_ids({"staff_roles":{"123":3},"role_ids":[456],"bool":True},refs)
+        self.assertTrue({123,456}.issubset(refs))
+
+class RoleWorkflow(IsolatedAsyncioTestCase):
+    def make_manager(self):
+        settings={}
+        async def get(g,k,default=None): return settings.get((g,k),default)
+        async def set_(g,k,v): settings[g,k]=v
+        async def set_many(g,values):
+            for k,v in values.items(): settings[g,k]=v
+        bot=SimpleNamespace(guild_settings=SimpleNamespace(get=get,set=set_,set_many=set_many),
+                            get_cog=MagicMock(return_value=None))
+        return RoleManager(bot), settings
+
+    async def test_startup_opt_in_and_idempotent_additive_setup(self):
+        manager,settings=self.make_manager();g=fake_guild()
+        roles=[fake_role(g,"Member",99),fake_role(g,"Admin",98)]
+        roles[1].permissions=discord.Permissions(administrator=True)
+        g.fetch_roles=AsyncMock(side_effect=lambda:list(roles))
+        async def create_role(**kwargs):
+            role=fake_role(g,kwargs["name"],1000+len(roles))
+            self.assertEqual(kwargs["permissions"].value,0)
+            roles.append(role);return role
+        g.create_role=AsyncMock(side_effect=create_role)
+        self.assertEqual(await manager.startup(g),"Disabled")
+        g.create_role.assert_not_awaited()
+        settings[g.id,"role_autosetup"]=True
+        await manager.startup(g)
+        created=g.create_role.await_count
+        self.assertGreater(created,0)
+        await manager.startup(g)
+        self.assertEqual(g.create_role.await_count,created)
+        self.assertTrue(roles[1].permissions.administrator)
+        roles[0].delete.assert_not_awaited()
+        self.assertIn("98", settings[g.id,"staff_roles"])
+
+    async def test_preview_then_confirm_only_verified_roles(self):
+        manager,_=self.make_manager();g=fake_guild();role=fake_role(g)
+        manager.snapshot=AsyncMock(return_value=[(role,0)])
+        ctx=SimpleNamespace(guild=g,author=SimpleNamespace(id=1),channel=None,
+                            defer=AsyncMock(),send=AsyncMock())
+        with patch("cogs.role_manager.private_security_log",new=AsyncMock()):
+            await manager.roleclean.callback(manager,ctx,"preview")
+            role.delete.assert_not_awaited()
+            token=manager.previews[g.id][2]
+            await manager.roleclean.callback(manager,ctx,"wrong")
+            role.delete.assert_not_awaited()
+            # Owner confirmation, but the selected role changed before deletion.
+            role.name="Changed"
+            await manager.roleclean.callback(manager,ctx,token)
+            role.delete.assert_not_awaited()
+            await manager.roleclean.callback(manager,ctx,"preview")
+            await manager.roleclean.callback(manager,ctx,manager.previews[g.id][2])
+            role.delete.assert_awaited_once()
+
+    async def test_assigned_retirement_is_individual_and_bound_to_count(self):
+        manager,_=self.make_manager();g=fake_guild();role=fake_role(g)
+        manager.snapshot=AsyncMock(return_value=[(role,3)])
+        ctx=SimpleNamespace(guild=g,author=SimpleNamespace(id=1),channel=None,
+                            defer=AsyncMock(),send=AsyncMock())
+        with patch("cogs.role_manager.private_security_log",new=AsyncMock()):
+            await manager.roleclean.callback(manager,ctx,"preview",role)
+            manager.snapshot.assert_awaited_with(g,role.id)
+            role.delete.assert_not_awaited()
+            token=manager.previews[g.id][2]
+            manager.snapshot.return_value=[(role,4)]
+            await manager.roleclean.callback(manager,ctx,token)
+            role.delete.assert_not_awaited()
+            await manager.roleclean.callback(manager,ctx,"preview",role)
+            await manager.roleclean.callback(manager,ctx,manager.previews[g.id][2])
+            role.delete.assert_awaited_once()
+
+    async def test_member_role_cannot_be_granted_manually(self):
+        manager,_=self.make_manager();g=fake_guild()
+        role=fake_role(g,config.MEMBER_ROLE_NAME)
+        member=SimpleNamespace(id=2,guild=g,bot=False,add_roles=AsyncMock(),remove_roles=AsyncMock())
+        g.fetch_role=AsyncMock(return_value=role)
+        g.fetch_member=AsyncMock(return_value=member)
+        ctx=SimpleNamespace(guild=g,author=SimpleNamespace(id=1),channel=None,defer=AsyncMock(),send=AsyncMock())
+        await manager.rolemanage.callback(manager,ctx,member,role,"grant")
+        member.add_roles.assert_not_awaited()
+
+    async def test_staff_role_is_protected_in_shared_backup_guild(self):
+        manager,settings=self.make_manager();g=fake_guild()
+        role=fake_role(g,"Admin")
+        role.permissions=discord.Permissions(administrator=True)
+        settings[g.id,"staff_roles"]={str(role.id):5}
+        member=SimpleNamespace(id=2,guild=g,bot=False,add_roles=AsyncMock(),remove_roles=AsyncMock())
+        g.fetch_role=AsyncMock(return_value=role)
+        g.fetch_member=AsyncMock(return_value=member)
+        ctx=SimpleNamespace(guild=g,author=SimpleNamespace(id=1),channel=None,defer=AsyncMock(),send=AsyncMock())
+        with patch("config.OPERATOR_BACKUP_GUILD_ID",g.id),patch("config.LEGACY_GUILD_ID",g.id):
+            await manager.rolemanage.callback(manager,ctx,member,role,"grant")
+        member.add_roles.assert_not_awaited()
+
+    async def test_nonowner_cannot_preview(self):
+        manager,_=self.make_manager();g=fake_guild()
+        manager.snapshot=AsyncMock()
+        ctx=SimpleNamespace(guild=g,author=SimpleNamespace(id=42),channel=None,send=AsyncMock())
+        await manager.roleclean.callback(manager,ctx,"preview")
+        manager.snapshot.assert_not_awaited()
