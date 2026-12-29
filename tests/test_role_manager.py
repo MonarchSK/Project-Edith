@@ -40,6 +40,15 @@ class RoleSafety(TestCase):
         r.name="Extra";r.managed=True
         self.assertFalse(cleanup_eligible(r,g,0,set()))
 
+    def test_explicit_level_retirement_only_exact_cosmetic_names(self):
+        g=fake_guild(); role=fake_role(g,"Silver Operative",100)
+        self.assertTrue(cleanup_eligible(role,g,2,set(),allow_assigned=True,retirement=True))
+        self.assertFalse(cleanup_eligible(role,g,2,{role.id},allow_assigned=True,retirement=True))
+        role.permissions=discord.Permissions(manage_channels=True)
+        self.assertFalse(cleanup_eligible(role,g,2,set(),allow_assigned=True,retirement=True))
+        role.permissions=discord.Permissions.none();role.name="Member"
+        self.assertFalse(cleanup_eligible(role,g,2,set(),allow_assigned=True,retirement=True))
+
     def test_setting_references(self):
         refs=set(); collect_ids({"staff_roles":{"123":3},"role_ids":[456],"bool":True},refs)
         self.assertTrue({123,456}.issubset(refs))
@@ -76,6 +85,37 @@ class RoleWorkflow(IsolatedAsyncioTestCase):
         self.assertTrue(roles[1].permissions.administrator)
         roles[0].delete.assert_not_awaited()
         self.assertIn("98", settings[g.id,"staff_roles"])
+
+    async def test_level_migration_backfills_before_deleting_only_verified_old_roles(self):
+        from core.progression import MILESTONE_ROLES
+        manager,settings=self.make_manager(); g=fake_guild()
+        reward_roles=[fake_role(g,name,1000+level) for level,(name,_) in MILESTONE_ROLES.items()]
+        old=fake_role(g,"Silver Operative",500)
+        protected=fake_role(g,"Bronze Operative",501)
+        other=fake_role(g,"Member",502)
+        g.fetch_roles=AsyncMock(return_value=[*reward_roles,old,protected,other])
+        g.fetch_automod_rules=AsyncMock(return_value=[])
+        member=SimpleNamespace(bot=False,roles=[],add_roles=AsyncMock())
+        g.get_member.return_value=member
+        cursor=SimpleNamespace(fetchall=AsyncMock(return_value=[(77,20)]))
+        context=MagicMock()
+        context.__aenter__=AsyncMock(return_value=cursor)
+        context.__aexit__=AsyncMock(return_value=False)
+        manager.bot.db=SimpleNamespace(execute=MagicMock(return_value=context))
+        settings[g.id,"edith_role_ids"]=[500,501,502]
+        async def snapshot(guild,role_id,**kwargs):
+            self.assertTrue(kwargs["retirement"])
+            member.add_roles.assert_awaited_once()
+            return [(old,1)] if role_id==500 else []
+        manager.snapshot=AsyncMock(side_effect=snapshot)
+        with patch.object(config,"LEGACY_GUILD_ID",g.id),patch("cogs.role_manager.safe_public_role",new=AsyncMock(return_value=True)),patch("cogs.role_manager.private_security_log",new=AsyncMock()):
+            await manager.retire_legacy_levels(g)
+        self.assertEqual(member.add_roles.await_args.args,tuple(reward_roles[:3]))
+        old.delete.assert_awaited_once()
+        protected.delete.assert_not_awaited()
+        other.delete.assert_not_awaited()
+        self.assertEqual(settings[g.id,"edith_role_ids"],[501,502])
+        self.assertFalse(settings[g.id,"level_roles_v3_complete"])
 
     async def test_preview_then_confirm_only_verified_roles(self):
         manager,_=self.make_manager();g=fake_guild();role=fake_role(g)

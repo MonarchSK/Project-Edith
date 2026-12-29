@@ -77,9 +77,17 @@ class BumpStoreTests(unittest.TestCase):
         self.assertEqual(self.query("SELECT count(*) FROM disboard_bump_events"),[(1,)])
         self.assertEqual(self.query("SELECT total FROM disboard_bumper_stats"),[(1,)])
 
+    def test_bump_continues_legacy_level_50(self):
+        with closing(sqlite3.connect(self.path)) as conn:
+            conn.execute("INSERT INTO levels(guild_id,user_id,user_name,xp,level) VALUES(11,7,'old',15100,50)")
+            conn.commit()
+        result=self.record()
+        self.assertEqual((result.old_level,result.level,result.xp),(50,51,200))
+        self.assertEqual(self.query("SELECT level,xp FROM levels"),[(51,200)])
+
     def test_max_level_and_booster_reward(self):
         with closing(sqlite3.connect(self.path)) as conn:
-            conn.execute("INSERT INTO levels(guild_id,user_id,user_name,xp,level) VALUES(11,7,'old',100,50)")
+            conn.execute("INSERT INTO levels(guild_id,user_id,user_name,xp,level) VALUES(11,7,'old',100,100)")
             conn.commit()
         self.assertEqual(self.record().xp,0)
         self.assertEqual(self.record(2,8,timestamp=8200,reward=300).xp,300)

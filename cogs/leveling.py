@@ -16,8 +16,9 @@ import imageio_ffmpeg
 import config
 from core.routing import configured_channel, is_command_message
 from core.security import safe_self_role,unique_named_role,allowed
+from core.role_hub import safe_public_role
+from core.progression import MAX_LEVEL, MILESTONE_ROLES, xp_for_level as calculate_xp_for_level, advance_level
 
-MAX_LEVEL = 50
 MSG_COOLDOWN_SECONDS = 60
 MSG_XP_MIN = 15
 MSG_XP_MAX = 25
@@ -31,13 +32,6 @@ DROP_TIMEOUT_SECONDS = 90
 CLAIM_AUTODELETE_SECONDS = 10
 
 EMOJI_SPAM_THRESHOLD = 4
-
-MILESTONE_ROLES = {
-    5: ("Bronze Operative", 0xCD7F32),
-    10: ("Silver Operative", 0xC0C0C0),
-    25: ("Gold Operative", 0xFFD700),
-    50: ("Mythic Pinnacle", 0x9B59B6)
-}
 
 CUSTOM_EMOJI_PATTERN = re.compile(r"<a?:\w+:(\d+)>")
 UNICODE_EMOJI_PATTERN = re.compile(
@@ -94,14 +88,6 @@ def resolve_ffmpeg_binary() -> str:
 
 
 FFMPEG_EXECUTABLE = resolve_ffmpeg_binary()
-
-
-def calculate_xp_for_level(level: int) -> int:
-    if level <= 0:
-        return 0
-    if level >= MAX_LEVEL:
-        return 5 * (MAX_LEVEL ** 2) + (50 * MAX_LEVEL) + 100
-    return 5 * (level ** 2) + (50 * level) + 100
 
 
 def get_progress_bar(current: int, target: int, length: int = 10) -> str:
@@ -275,7 +261,7 @@ class Leveling(commands.Cog):
                     except discord.Forbidden:
                         continue
 
-                if safe_self_role(role,guild) and role not in member.roles:
+                if await safe_public_role(self.bot,guild,role) and role not in member.roles:
                     try:
                         await member.add_roles(role, reason=f"Level {milestone_lvl} milestone reached")
                         awarded_role_names.append(role.name)
@@ -307,23 +293,9 @@ class Leveling(commands.Cog):
             if data["level"] >= MAX_LEVEL:
                 return
 
-            new_xp = data["xp"] + final_xp
-            current_level = data["level"]
-            old_level = current_level
-            leveled_up = False
-
-            while current_level < MAX_LEVEL:
-                needed = calculate_xp_for_level(current_level)
-                if new_xp >= needed:
-                    new_xp -= needed
-                    current_level += 1
-                    leveled_up = True
-                else:
-                    break
-
-            if current_level >= MAX_LEVEL:
-                current_level = MAX_LEVEL
-                new_xp = calculate_xp_for_level(MAX_LEVEL)
+            old_level = data["level"]
+            current_level, new_xp = advance_level(old_level, data["xp"], final_xp)
+            leveled_up = current_level > old_level
 
             await self.bot.db.execute("""
                 UPDATE levels
@@ -373,7 +345,7 @@ class Leveling(commands.Cog):
                 if current_level == MAX_LEVEL:
                     embed.add_field(
                         name="Maximum level reached",
-                        value="You have achieved the ultimate rank of Level 50!",
+                        value=f"You have achieved the ultimate rank of Level {MAX_LEVEL}!",
                         inline=False
                     )
 
@@ -671,7 +643,7 @@ class Leveling(commands.Cog):
         await ctx.send(msg)
 
     @app_commands.command(name="setlevel", description="Manually set a member's level.")
-    @app_commands.describe(member="Member to adjust", target_level="Target level (1-50)")
+    @app_commands.describe(member="Member to adjust", target_level=f"Target level (1-{MAX_LEVEL})")
     @app_commands.checks.has_permissions(administrator=True)
     async def slash_set_level(self, interaction: discord.Interaction, member: discord.Member, target_level: int):
         if not (1 <= target_level <= MAX_LEVEL):

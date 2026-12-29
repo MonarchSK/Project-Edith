@@ -29,6 +29,12 @@ class GiveawayTests(unittest.TestCase):
         self.end=int(time.time())+120
         self.store.create(1,10,100,50,"Test prize",self.end,2)
 
+    def test_level_100_requirement(self):
+        self.store.create(1,11,100,50,"High-level prize",self.end,1,min_level=100)
+        self.assertEqual(self.store.get(1,11)["min_level"],100)
+        with self.assertRaises(ValueError):
+            self.store.create(1,12,100,50,"Invalid level",self.end,1,min_level=101)
+
     def test_duration_validation(self):
         self.assertEqual(parse_duration("1h30m"),5400)
         self.assertEqual(parse_duration("30d"),2592000)

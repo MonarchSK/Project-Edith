@@ -46,5 +46,5 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_levels_match_current_implementation(self):
         from cogs.leveling import MILESTONE_ROLES
         for level,(name,_) in MILESTONE_ROLES.items():
-            self.assertIn(name,levels_embed().fields[0].value)
-        self.assertNotIn("Level 100", levels_embed().description)
+            self.assertIn(name.split(" · ",1)[-1],levels_embed().fields[0].value)
+        self.assertIn("LVL 100", levels_embed().fields[0].value)

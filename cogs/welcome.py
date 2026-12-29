@@ -66,7 +66,7 @@ class WelcomePortalView(discord.ui.View):
         embed = make_embed(
             "Roles and perks",
             description=(
-                "• **Rank Milestones:** Chat and stay in voice to hit Levels **5, 10, 25, and 50** for exclusive roles!\n"
+                "• **Rank Milestones:** Chat and stay in voice to hit Levels **5, 10, 20, 30 … 100** for exclusive roles!\n"
                 "• **Server Boosters:** Enjoy an automatic **1.5x XP Multiplier** on all activities.\n"
                 "• **Bump Pings:** Administrator-managed access and notifications for DISBOARD bump reminders. Check `.bumpstatus` anytime.\n"
                 "• **Revive Alerts:** Opt in using the Revive alerts button on a chat revive message."

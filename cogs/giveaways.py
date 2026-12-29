@@ -4,6 +4,7 @@ import time
 from weakref import WeakValueDictionary
 import discord
 from core.presentation import make_embed
+from core.progression import MAX_LEVEL
 import config
 from discord.ext import commands, tasks
 from core.giveaway_store import GiveawayStore, parse_duration, MAX_WINNERS
@@ -224,8 +225,8 @@ class Giveaways(commands.Cog):
             return await self.respond(ctx,"You need authorized staff access and permission to post in the giveaway channel.")
         try:
             seconds=parse_duration(duration)
-            if not 1<=winners<=MAX_WINNERS or not 0<=min_level<=50 or not 0<=min_days<=3650:
-                raise ValueError("Use 1–20 winners, level 0–50, and 0–3650 membership days.")
+            if not 1<=winners<=MAX_WINNERS or not 0<=min_level<=MAX_LEVEL or not 0<=min_days<=3650:
+                raise ValueError(f"Use 1–20 winners, level 0–{MAX_LEVEL}, and 0–3650 membership days.")
             if not prize.strip() or len(prize)>150:
                 raise ValueError("Prize must contain 1–150 characters.")
             if required_role and required_role.guild.id!=ctx.guild.id:

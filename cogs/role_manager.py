@@ -11,8 +11,8 @@ import config
 from core.onboarding import safe_member_role
 from core.routing import dedicated_backup_guild, is_backup_channel
 from core.security import STAFF_TIERS, manageable_role, safe_self_role, private_security_log
-from cogs.leveling import MILESTONE_ROLES
-from core.role_hub import extra_role_specs, role_locks
+from core.progression import MILESTONE_ROLES, LEGACY_MILESTONE_NAMES
+from core.role_hub import extra_role_specs, role_locks, safe_public_role
 
 PROTECTED_NAMES = {"administrator", "mod", "head mod", "owner", "co-owner", "management",
                    "staff", "server booster", "nitro booster", "booster", "bots", "bot"}
@@ -28,19 +28,20 @@ def role_specs(guild):
     return {name: color for name,color in specs.items() if name}
 
 def protected_names(guild):
-    return {n.casefold() for n in (*role_specs(guild), *PROTECTED_NAMES,
+    return {n.casefold() for n in (*role_specs(guild), *PROTECTED_NAMES, *LEGACY_MILESTONE_NAMES,
         "Chat Revive", config.REVIVE_ROLE_NAME, config.DIRECTOR_ROLE_NAME)}
 
 def owner_request(ctx):
     return bool(ctx.guild and ctx.author.id == ctx.guild.owner_id
                 and not dedicated_backup_guild(ctx.guild.id) and not is_backup_channel(ctx.channel))
 
-def cleanup_eligible(role, guild, member_count, referenced, *, allow_assigned=False):
+def cleanup_eligible(role, guild, member_count, referenced, *, allow_assigned=False, retirement=False):
     name = role.name.casefold()
     return (manageable_role(role, guild) and role.tags is None
             and not role.permissions.value and not role.hoist and not role.mentionable
             and (member_count == 0 or (allow_assigned and isinstance(member_count,int) and member_count > 0)) and role.id not in referenced
-            and name not in protected_names(guild) and not name.startswith("custom #")
+            and (name not in protected_names(guild) or (retirement and name in {n.casefold() for n in LEGACY_MILESTONE_NAMES}))
+            and (not retirement or name in {n.casefold() for n in LEGACY_MILESTONE_NAMES}) and not name.startswith("custom #")
             and not any(x in name for x in ("boost", "staff", "admin", "moderator", "director", "bot", "management")))
 
 def fingerprint(role):
@@ -137,7 +138,13 @@ class RoleManager(commands.Cog):
 
     async def startup(self,guild):
         if await self.bot.guild_settings.get(guild.id,"role_autosetup",False):
-            return await self.provision(guild)
+            result = await self.provision(guild)
+            if config.LEGACY_GUILD_ID and guild.id == config.LEGACY_GUILD_ID:
+                try:
+                    await self.retire_legacy_levels(guild)
+                except Exception as exc:
+                    print(f"[LEVEL MIGRATION {guild.id}] stopped safely: {type(exc).__name__}")
+            return result
         return "Disabled"
 
     @commands.hybrid_command(name="rolesetup",description="Owner: enable safe automatic role setup or run it now.")
@@ -166,7 +173,7 @@ class RoleManager(commands.Cog):
             result="Discord refused role setup. Check EDITH's permissions."
         await ctx.send(result[:1900],ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
-    async def snapshot(self,guild,target_id=None):
+    async def snapshot(self,guild,target_id=None,*,retirement=False):
         """Fetch current Discord state; never assume missing role counts mean zero."""
         roles=await guild.fetch_roles()
         channels=await guild.fetch_channels()
@@ -191,14 +198,82 @@ class RoleManager(commands.Cog):
                     referenced.update(option.role_ids)
         for emoji in await guild.fetch_emojis():
             referenced.update(role.id for role in emoji.roles)
-        async with self.bot.db.execute("SELECT setting_value FROM guild_settings WHERE guild_id=?",(guild.id,)) as cur:
-            for (raw,) in await cur.fetchall():
+        async with self.bot.db.execute("SELECT setting_key,setting_value FROM guild_settings WHERE guild_id=?",(guild.id,)) as cur:
+            for key,raw in await cur.fetchall():
+                # The managed-ID registry is bookkeeping, not an access reference.
+                # All other settings remain protected even in the explicit level migration.
+                if retirement and key=="edith_role_ids":
+                    continue
                 collect_ids(json.loads(raw),referenced)
         async with self.bot.db.execute("SELECT role_id FROM giveaways WHERE guild_id=?",(guild.id,)) as cur:
             referenced.update(role_id for (role_id,) in await cur.fetchall())
         return [(r,counts[r.id]) for r in roles
                 if (target_id is None or r.id==target_id)
-                and cleanup_eligible(r,guild,counts.get(r.id),referenced,allow_assigned=target_id is not None)]
+                and cleanup_eligible(r,guild,counts.get(r.id),referenced,allow_assigned=target_id is not None or retirement,retirement=retirement)]
+
+    async def retire_legacy_levels(self, guild):
+        """Owner-requested migration only in Chill-Verse. Never touch unrelated roles or XP."""
+        if not config.LEGACY_GUILD_ID or guild.id != config.LEGACY_GUILD_ID or dedicated_backup_guild(guild.id):
+            return
+        settings = self.bot.guild_settings
+        async with self.locks[guild.id]:
+            if await settings.get(guild.id, "level_roles_v3_complete", False):
+                return
+            roles = await guild.fetch_roles()
+            old_names = {name.casefold() for name in LEGACY_MILESTONE_NAMES}
+            old = [r for r in roles if r.name.casefold() in old_names]
+            # A duplicate role name is ambiguous and must not be automatically deleted.
+            duplicates = {r.name.casefold() for r in old
+                          if sum(x.name.casefold()==r.name.casefold() for x in old)>1}
+            reward_roles = {}
+            exemptions = {rid for rule in await guild.fetch_automod_rules() for rid in rule.exempt_role_ids}
+            for level,(name,_) in MILESTONE_ROLES.items():
+                matches = [r for r in roles if r.name.casefold()==name.casefold()]
+                if len(matches)!=1 or matches[0].id in exemptions or not await safe_public_role(self.bot,guild,matches[0]):
+                    print(f"[LEVEL MIGRATION {guild.id}] protected: replacement {name} not safely available; no old roles deleted")
+                    return
+                reward_roles[level]=matches[0]
+            # Backfill earned milestone rewards for current members before retiring the old roles.
+            async with self.bot.db.execute("SELECT user_id,level FROM levels WHERE guild_id=? AND level>=5",(guild.id,)) as cur:
+                rows=await cur.fetchall()
+            members_updated=0
+            for member_id,level in rows:
+                member=guild.get_member(member_id)
+                if member is None:
+                    try:
+                        member=await guild.fetch_member(member_id)
+                    except discord.NotFound:
+                        continue
+                if member.bot:
+                    continue
+                missing=[r for threshold,r in reward_roles.items() if level>=threshold and r not in member.roles]
+                if missing:
+                    await member.add_roles(*missing,reason="EDITH 100-level milestone migration")
+                    members_updated+=1
+            removed=[]; retained=[]
+            for role in old:
+                if role.name.casefold() in duplicates:
+                    retained.append(role.name)
+                    continue
+                # Re-fetch full reference/permission state immediately before each delete.
+                candidate=next((r for r,count in await self.snapshot(guild,role.id,retirement=True)
+                                if r.id==role.id and r.name==role.name),None)
+                if candidate is None:
+                    retained.append(role.name)
+                    continue
+                try:
+                    await candidate.delete(reason="Owner-requested retirement of old EDITH level roles")
+                    removed.append(candidate.id)
+                except discord.HTTPException:
+                    retained.append(role.name)
+            managed=set(await settings.get(guild.id,"edith_role_ids",[]) or [])
+            managed.difference_update(removed)
+            await settings.set_many(guild.id,{"edith_role_ids":sorted(managed),
+                "level_roles_v3_complete":not retained})
+            self.mark_dirty()
+            print(f"[LEVEL MIGRATION {guild.id}] replacement rewards synced for {members_updated} members; deleted {len(removed)} old roles; retained {', '.join(retained) or 'none'}")
+            await private_security_log(self.bot,guild,"Level role migration",
+                f"Updated members: {members_updated}\nDeleted legacy roles: {len(removed)}\nProtected legacy roles retained: {', '.join(retained) or 'none'}")
 
     @commands.hybrid_command(name="roleclean",description="Owner: preview unused roles or explicitly select one legacy cosmetic role for deletion.")
     @commands.guild_only()

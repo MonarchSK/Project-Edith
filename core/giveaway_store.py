@@ -4,6 +4,7 @@ import re
 import secrets
 import sqlite3
 import time
+from core.progression import MAX_LEVEL
 
 MAX_ACTIVE = 10
 MAX_ENTRIES = 10000
@@ -84,7 +85,7 @@ class GiveawayStore:
             return self._get(conn,guild,message)
 
     def create(self,guild,message,channel,host,prize,ends,winners,role=0,min_level=0,min_days=0):
-        if not 1<=winners<=MAX_WINNERS or not 0<=min_level<=50 or not 0<=min_days<=3650:
+        if not 1<=winners<=MAX_WINNERS or not 0<=min_level<=MAX_LEVEL or not 0<=min_days<=3650:
             raise ValueError("Invalid giveaway requirements.")
         if not prize.strip() or len(prize)>150:
             raise ValueError("Prize must contain 1–150 characters.")

@@ -81,11 +81,12 @@ class ActivityView(discord.ui.View):
         await interaction.followup.send(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 def levels_embed():
-    from cogs.leveling import MILESTONE_ROLES, MAX_LEVEL, BOOSTER_XP_MULTIPLIER
+    from core.progression import MILESTONE_ROLES, MAX_LEVEL
+    from cogs.leveling import BOOSTER_XP_MULTIPLIER
     embed = discord.Embed(title="EDITH · Level Milestones", color=0xE9BC59,
         description="**Earn XP. Unlock ranks.**\nChat, join voice lounges, bump through DISBOARD and claim XP drops.")
     embed.add_field(name="Milestone rewards", value="\n".join(
-        f"**LVL {level:02d}**  —  {role}" for level, (role, _) in MILESTONE_ROLES.items()), inline=False)
+        f"**LVL {level:02d}**  —  {role.split(' · ',1)[-1]}" for level, (role, _) in MILESTONE_ROLES.items()), inline=False)
     embed.set_footer(text=f"Max level {MAX_LEVEL} • Server boosters: {BOOSTER_XP_MULTIPLIER}× XP • /rank")
     return embed
 

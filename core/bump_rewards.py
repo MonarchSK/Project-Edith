@@ -6,7 +6,7 @@ import sqlite3
 
 BUMP_REWARD_XP = 200
 BUMP_COOLDOWN_SECONDS = 7200
-MAX_LEVEL = 50
+from core.progression import MAX_LEVEL, xp_for_level, advance_level
 
 
 @dataclass(frozen=True)
@@ -30,10 +30,6 @@ def init_bump_schema(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS disboard_bumper_stats (
         guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, total INTEGER NOT NULL,
         best_streak INTEGER NOT NULL, PRIMARY KEY(guild_id,user_id))""")
-
-
-def xp_for_level(level):
-    return 5 * level ** 2 + 50 * level + 100
 
 
 def record_verified_bump(path, *, guild_id, message_id, interaction_id, timestamp,
@@ -72,12 +68,7 @@ def record_verified_bump(path, *, guild_id, message_id, interaction_id, timestam
                 old_level=level
                 if level<MAX_LEVEL:
                     awarded=reward
-                    xp+=awarded
-                    while level<MAX_LEVEL and xp>=xp_for_level(level):
-                        xp-=xp_for_level(level)
-                        level+=1
-                    if level==MAX_LEVEL:
-                        xp=xp_for_level(MAX_LEVEL)
+                    level,xp=advance_level(level,xp,awarded)
                     conn.execute("""UPDATE levels SET xp=?,level=?,user_name=?
                         WHERE guild_id=? AND user_id=?""",(xp,level,display_name,guild_id,bumper_id))
             conn.execute("INSERT INTO disboard_bump_events VALUES(?,?,?,?,?,?,?)",
