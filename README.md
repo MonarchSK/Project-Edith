@@ -55,7 +55,7 @@ The form requests a preferred name (not a legal name), required birthday day/mon
 
 `/rolemanage member role action` lets the owner grant/revoke safe EDITH-managed community roles and mapped staff roles under EDITH's hierarchy. Member remains controlled by onboarding, Bump Pings is managed by `/bumpaccess`, and staff assignment in a guild holding the operator backup vault must be done directly by the owner in Discord. The bot does not modify role permission flags, role hierarchy or channel permissions. Existing staff role mapping commands continue to work.
 
-`/panel`, `/help` and `.help` show the interactive command center. The category menu opens a private command list containing slash-command links when IDs are synced, descriptions and prefix syntax. Commands still enforce their own checks and are never executed by browsing the panel. The configured command-channel post refreshes on startup; `/updatepanel` or `.updatepanel` refresh on demand. No new channel is required.
+`/panel`, `/help` and `.help` show the interactive command center. The permanent panel is a compact title and single category dropdown. A category opens a compact private command list with slash-command links when IDs are synced; select a command to view its description and prefix syntax individually. Commands still enforce their own checks and are never executed by browsing the panel. The configured command-channel post refreshes on startup; `/updatepanel` or `.updatepanel` refresh on demand. No new channel is required.
 
 Render automatic deploy is a hosting setting: select the `development/v2` branch and Auto-Deploy **On Commit** in Render. It is separate from role provisioning, does not require a Render API key in EDITH, and does not delete roles.
 

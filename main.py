@@ -13,7 +13,7 @@ from core.database import open_database, restore_database
 from core.settings import GuildSettings
 from core.routing import configured_channel, guild_prefixes, resolve_prefix, private_log_channel, dedicated_backup_guild
 from core.presentation import make_embed
-from core.command_panel import CommandPanel, panel_home, command_groups
+from core.command_panel import CommandPanel, panel_home, command_groups, PANEL_TITLE
 from core.version import VERSION
 
 DB_PATH = getattr(config, "DB_PATH", "bot_database.db")
@@ -133,7 +133,7 @@ async def update_command_channel_panel(bot: commands.Bot, guild: discord.Guild, 
             async for p in channel.pins():
                 if p.author == bot.user and p.embeds:
                     title = p.embeds[0].title or ""
-                    if any(term in title for term in ["Active Command Roster", "Command Matrix", "Command Roster", "EDITH command directory"]):
+                    if any(term in title for term in ["Active Command Roster", "Command Matrix", "Command Roster", "EDITH command directory", PANEL_TITLE]):
                         target_msg = p
                         break
         except Exception:
@@ -143,7 +143,7 @@ async def update_command_channel_panel(bot: commands.Bot, guild: discord.Guild, 
             async for msg in channel.history(limit=50):
                 if msg.author == bot.user and msg.embeds:
                     title = msg.embeds[0].title or ""
-                    if any(term in title for term in ["Active Command Roster", "Command Matrix", "Command Roster", "EDITH command directory"]):
+                    if any(term in title for term in ["Active Command Roster", "Command Matrix", "Command Roster", "EDITH command directory", PANEL_TITLE]):
                         target_msg = msg
                         break
 

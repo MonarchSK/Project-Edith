@@ -38,16 +38,25 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
                     for cmd in bot.commands:
                         if not cmd.hidden:
                             self.assertIn(f"`.{cmd.name}`", contents)
-                    from core.command_panel import panel_pages, page_embed, CommandPanel
+                    from core.command_panel import panel_pages, page_embed, panel_home, detail_embed, CommandPanel
                     pages = panel_pages(bot)
                     self.assertEqual(set(name for _,_,items in pages for name in items),
                                      names | {c.name for c in bot.commands if not c.hidden})
                     self.assertLessEqual(len(pages),25)
                     self.assertTrue(CommandPanel(bot).is_persistent())
+                    home=await panel_home(bot, SimpleNamespace(id=1001,name="Chill-Verse"))
+                    self.assertIsNone(home.description)
+                    self.assertEqual(len(home.fields),0)
+                    self.assertLess(len(home),40)
                     for key,_,items in pages:
                         page=await page_embed(bot, SimpleNamespace(id=1001,name="Chill-Verse"),key)
                         self.assertLessEqual(len(page),6000)
-                        self.assertEqual({f.name for f in page.fields},set(items))
+                        self.assertEqual(len(page.fields),0)
+                        for name in items:
+                            self.assertIn(name,page.description)
+                            detail=await detail_embed(bot,SimpleNamespace(id=1001,name="Chill-Verse"),name)
+                            self.assertEqual(detail.title,name)
+                            self.assertIn(name,detail.description)
                     self.assertNotIn("bump", names)
                     self.assertIsNotNone(bot.get_command("bump"))
                     # Exercise real cog database paths for the same member in two guilds.

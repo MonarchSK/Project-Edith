@@ -1,7 +1,9 @@
 """Persistent command navigator. Selection never executes or bypasses command checks."""
 import discord
-from core.presentation import make_embed
+from core.presentation import make_embed, COLORS
 from core.routing import guild_prefixes, dedicated_backup_guild, is_backup_channel
+
+PANEL_TITLE = "EDITH · Commands"
 
 SECTIONS = {
     "Community": ("AFK", "Birthdays", "Confessions", "ColorRoles", "Nicknames", "Welcome"),
@@ -41,12 +43,14 @@ def panel_pages(bot):
     return pages
 
 async def panel_home(bot, guild):
-    group, pref, slash = command_groups(bot)
-    prefix = (await guild_prefixes(bot, guild))[0]
-    text = "Choose a category below to view commands and usage.\n"
-    text += f"**{len(set(pref)|set(slash))} commands** · Prefix: `{prefix}` · Slash: `/`\n\n"
-    text += "\n".join(f"**{label}** · {len(names)}" for label, names in group.items())
-    return make_embed("EDITH command directory", text, section="Command center")
+    # The permanent panel is deliberately just a title and one dropdown.
+    return discord.Embed(title=PANEL_TITLE, color=COLORS["neutral"])
+
+def command_link(bot, name, prefix, slash, p):
+    if name in slash:
+        ids = getattr(bot, "slash_command_ids", {})
+        return f"</{name}:{ids[name]}>" if name in ids else f"`/{name}`"
+    return f"`{p}{name}`"
 
 async def page_embed(bot, guild, key):
     _, prefix, slash = command_groups(bot)
@@ -54,33 +58,58 @@ async def page_embed(bot, guild, key):
     page = next((page for page in panel_pages(bot) if page[0]==key), None)
     if not page:
         return make_embed("Command center", "This menu has changed. Reopen /panel.", tone="warning")
-    embed = make_embed(page[1], "Select a slash-command link to run it in Discord, or use the shown prefix syntax. Existing permissions still apply.", section="Command center")
-    ids = getattr(bot, "slash_command_ids", {})
-    for name in page[2]:
-        parts = []
-        if name in slash:
-            parts.append(f"</{name}:{ids[name]}>" if name in ids else f"`/{name}`")
-        if name in prefix:
-            signature = prefix[name].signature
-            parts.append(f"`{p}{name}{' '+signature if signature else ''}`")
-        desc = getattr(slash.get(name), "description", None) or getattr(prefix.get(name), "short_doc", "") or "See Discord command options."
-        embed.add_field(name=name, value=(" · ".join(parts)[:230]+"\n"+desc[:150])[:1024], inline=False)
-    return embed
+    links = [command_link(bot,name,prefix,slash,p) for name in page[2]]
+    return discord.Embed(title=page[1], description=" · ".join(links), color=COLORS["neutral"])
+
+async def detail_embed(bot,guild,name):
+    _,prefix,slash=command_groups(bot)
+    p=(await guild_prefixes(bot,guild))[0]
+    if name not in prefix and name not in slash:
+        return make_embed("Command unavailable","Reopen /panel.",tone="warning")
+    parts=[]
+    if name in slash:
+        parts.append(command_link(bot,name,prefix,slash,p))
+    if name in prefix:
+        signature=prefix[name].signature
+        parts.append(f"`{p}{name}{' '+signature if signature else ''}`")
+    desc=getattr(slash.get(name),"description",None) or getattr(prefix.get(name),"short_doc","")
+    return discord.Embed(title=name,description=" · ".join(parts)[:500]+("\n"+desc[:200] if desc else ""),color=COLORS["neutral"])
+
+class CommandDetailSelect(discord.ui.Select):
+    def __init__(self,bot,key):
+        self.bot=bot
+        names=next((names for page_key,_,names in panel_pages(bot) if key==page_key),[])
+        super().__init__(placeholder="Command details",options=[discord.SelectOption(label=name,value=name) for name in names])
+    async def callback(self,interaction):
+        embed=await detail_embed(self.bot,interaction.guild,self.values[0])
+        await interaction.response.edit_message(embed=embed,view=self.view,allowed_mentions=discord.AllowedMentions.none())
+
+class CommandDetailView(discord.ui.View):
+    def __init__(self,bot,key,interaction):
+        super().__init__(timeout=180)
+        self.user_id=interaction.user.id
+        self.guild_id=interaction.guild.id
+        self.add_item(CommandDetailSelect(bot,key))
+    async def interaction_check(self,interaction):
+        return bool(interaction.guild and interaction.guild.id==self.guild_id
+                    and interaction.user.id==self.user_id and not is_backup_channel(interaction.channel))
 
 class CategorySelect(discord.ui.Select):
     def __init__(self, bot):
-        options = [discord.SelectOption(label=label, value=key, description=f"{len(names)} commands") for key,label,names in panel_pages(bot)]
+        options = [discord.SelectOption(label=label, value=key) for key,label,names in panel_pages(bot)]
         if len(options)>25:
             # Current command set fits. Do not create an invalid component if future cogs grow.
             options = options[:24] + [discord.SelectOption(label="Full command list", value="full")]
-        super().__init__(placeholder="Choose a command category", options=options,
+        super().__init__(placeholder="Select category", options=options,
                          custom_id="edith:command-panel:category:v1")
         self.bot = bot
 
     async def callback(self, interaction):
         if not interaction.guild or dedicated_backup_guild(interaction.guild.id) or is_backup_channel(interaction.channel):
             return await interaction.response.send_message("Command center is unavailable here.", ephemeral=True)
-        if self.values[0]=="full":
+        key=self.values[0]
+        view=None
+        if key=="full":
             groups, prefix, slash = command_groups(self.bot)
             embed=make_embed("All commands", "Open /panel for the interactive categories.", section="Command center")
             for label,names in groups.items():
@@ -88,8 +117,11 @@ class CategorySelect(discord.ui.Select):
                 for start in range(0,len(commands),1000):
                     embed.add_field(name=label,value=commands[start:start+1000],inline=False)
         else:
-            embed=await page_embed(self.bot, interaction.guild, self.values[0])
-        await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            embed=await page_embed(self.bot, interaction.guild, key)
+            if any(k==key for k,_,_ in panel_pages(self.bot)):
+                view=CommandDetailView(self.bot,key,interaction)
+        kwargs={"view": view} if view is not None else {}
+        await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none(), **kwargs)
 
 class CommandPanel(discord.ui.View):
     def __init__(self, bot):
