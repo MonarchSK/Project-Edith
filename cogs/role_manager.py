@@ -57,6 +57,30 @@ def collect_ids(value, out):
     elif not isinstance(value,bool) and (isinstance(value,int) or isinstance(value,str) and value.isdecimal()):
         out.add(int(value))
 
+def raw_overwrite_ids(data):
+    """Read raw permission references even for new channel types discord.py cannot construct."""
+    if not isinstance(data,list):
+        raise RuntimeError("Unrecognized guild channel response.")
+    referenced=set()
+    for channel in data:
+        if not isinstance(channel,dict) or not isinstance(channel.get("permission_overwrites"),list):
+            raise RuntimeError("Cannot verify channel permission overwrites.")
+        for overwrite in channel["permission_overwrites"]:
+            if not isinstance(overwrite,dict) or "id" not in overwrite:
+                raise RuntimeError("Cannot verify channel overwrite target.")
+            referenced.add(int(overwrite["id"]))
+    return referenced
+
+async def channel_overwrite_refs(guild):
+    try:
+        channels=await guild.fetch_channels()
+    except discord.InvalidData:
+        # The same authenticated Discord endpoint used by fetch_channels, without
+        # converting newly introduced channel types to unsupported SDK classes.
+        # Missing/invalid overwrite data stops deletion; never rely on stale cache.
+        return raw_overwrite_ids(await guild._state.http.get_all_guild_channels(guild.id))
+    return {target.id for channel in channels for target in channel.overwrites}
+
 class RoleManager(commands.Cog):
     def __init__(self,bot):
         self.bot=bot
@@ -176,17 +200,14 @@ class RoleManager(commands.Cog):
     async def snapshot(self,guild,target_id=None,*,retirement=False):
         """Fetch current Discord state; never assume missing role counts mean zero."""
         roles=await guild.fetch_roles()
-        channels=await guild.fetch_channels()
+        channel_refs=await channel_overwrite_refs(guild)
         if not hasattr(guild,"role_member_counts"):
             raise RuntimeError("Role cleanup requires discord.py 2.7 or later.")
         counts={role.id: count for role,count in (await guild.role_member_counts()).items()}
         referenced=set()
         # A role missing from the gateway cache may have unknown emoji/overwrite references.
         referenced.update(role.id for role in roles if guild.get_role(role.id) is None)
-        for channel in channels:
-            for target in channel.overwrites:
-                # Preserve all overwrite targets, including uncached roles.
-                referenced.add(target.id)
+        referenced.update(channel_refs)
         for rule in await guild.fetch_automod_rules():
             referenced.update(rule.exempt_role_ids)
         if "COMMUNITY" in guild.features:
@@ -315,7 +336,7 @@ class RoleManager(commands.Cog):
                         skipped.append(expected[0])
                 await private_security_log(self.bot,guild,"Role cleanup",f"Owner: {ctx.author.id}\nDeleted: {removed}\nSkipped: {skipped}")
                 await ctx.send(f"Deleted {len(removed)} roles; skipped {len(skipped)} changed or inaccessible roles. No other roles were deleted.",ephemeral=True)
-            except (discord.HTTPException, RuntimeError, AttributeError, sqlite3.Error, ValueError) as e:
+            except (discord.HTTPException, discord.InvalidData, RuntimeError, AttributeError, sqlite3.Error, ValueError) as e:
                 print(f"[ROLE CLEAN] verification failed: {type(e).__name__}")
                 await ctx.send("Cleanup stopped because Discord state could not be verified. Review roles before retrying; a confirmed batch may be partially complete.",ephemeral=True)
 

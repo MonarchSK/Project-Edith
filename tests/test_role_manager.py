@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from unittest import TestCase, IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 import discord
-from cogs.role_manager import RoleManager, cleanup_eligible, role_specs, fingerprint, collect_ids
+from cogs.role_manager import RoleManager, cleanup_eligible, role_specs, fingerprint, collect_ids, raw_overwrite_ids, channel_overwrite_refs
 import config
 
 def fake_guild():
@@ -48,6 +48,11 @@ class RoleSafety(TestCase):
         self.assertFalse(cleanup_eligible(role,g,2,set(),allow_assigned=True,retirement=True))
         role.permissions=discord.Permissions.none();role.name="Member"
         self.assertFalse(cleanup_eligible(role,g,2,set(),allow_assigned=True,retirement=True))
+
+    def test_raw_unknown_channel_refs_fail_closed(self):
+        self.assertEqual(raw_overwrite_ids([{"id":"1","type":99,"permission_overwrites":[{"id":"456"}]}]),{456})
+        with self.assertRaises(RuntimeError):
+            raw_overwrite_ids([{"type":99}])
 
     def test_setting_references(self):
         refs=set(); collect_ids({"staff_roles":{"123":3},"role_ids":[456],"bool":True},refs)
@@ -116,6 +121,12 @@ class RoleWorkflow(IsolatedAsyncioTestCase):
         other.delete.assert_not_awaited()
         self.assertEqual(settings[g.id,"edith_role_ids"],[501,502])
         self.assertFalse(settings[g.id,"level_roles_v3_complete"])
+
+    async def test_unknown_channel_type_reads_raw_permission_references(self):
+        g=SimpleNamespace(id=123,fetch_channels=AsyncMock(side_effect=discord.InvalidData("new channel type")),
+            _state=SimpleNamespace(http=SimpleNamespace(get_all_guild_channels=AsyncMock(return_value=[
+                {"type":99,"permission_overwrites":[{"id":"567"}]}]))))
+        self.assertEqual(await channel_overwrite_refs(g),{567})
 
     async def test_preview_then_confirm_only_verified_roles(self):
         manager,_=self.make_manager();g=fake_guild();role=fake_role(g)
