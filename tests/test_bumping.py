@@ -167,13 +167,15 @@ class BumpRoleLockTests(unittest.IsolatedAsyncioTestCase):
     async def test_revive_toggle_cannot_modify_shared_bump_role(self):
         from cogs.revive import ReviveRoleToggleView
         role=SimpleNamespace(id=99,name="Bump Pings")
-        member=SimpleNamespace(add_roles=AsyncMock(),remove_roles=AsyncMock(),roles=[role])
-        interaction=SimpleNamespace(guild=object(),user=member,client=object(),
+        member=MagicMock(spec=discord.Member)
+        member.add_roles=AsyncMock(); member.remove_roles=AsyncMock(); member.roles=[role]; member.bot=False; member.pending=False
+        interaction=SimpleNamespace(guild=SimpleNamespace(id=11),channel=None,user=member,client=object(),
             response=SimpleNamespace(defer=AsyncMock()),followup=SimpleNamespace(send=AsyncMock()))
         with patch("cogs.revive.get_or_create_revive_role",new=AsyncMock(return_value=role)),patch("cogs.revive.selected_role",new=AsyncMock(return_value=role)):
             await ReviveRoleToggleView().children[0].callback(interaction)
         member.add_roles.assert_not_awaited()
         member.remove_roles.assert_not_awaited()
+        self.assertIn("Bump Pings",interaction.followup.send.await_args.args[0])
 
 
 class BumpAccessCommandTests(unittest.IsolatedAsyncioTestCase):

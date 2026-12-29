@@ -59,6 +59,12 @@ The form requests a preferred name (not a legal name), required birthday day/mon
 
 Render automatic deploy is a hosting setting: select the `development/v2` branch and Auto-Deploy **On Commit** in Render. It is separate from role provisioning, does not require a Render API key in EDITH, and does not delete roles.
 
+## Role Nexus — compact self-service roles
+
+An administrator runs `/rolespanel enable` in an existing text channel (e.g. self-roles). EDITH posts a compact cyan-accented title and one persistent dropdown, and refreshes that message on startup. Members can also use `/roles`. Select Colors (20 presets or custom hex, one at a time), Interests (multiple), Alerts (multiple), or optional public Pronouns. The private selection replaces only safe roles in that category; Clear removes the category choices. `/rolespanel disable` stops new hub selections without removing existing roles. Existing `/color_panel` remains as a smaller standalone color studio.
+
+The role hub creates missing catalog roles with no native permissions on selection, only after an administrator enables the feature. Owner-enabled `/rolesetup` can provision the catalog ahead of time. Bump Pings, Member, staff, bot and integration roles cannot be self-assigned through this feature. Roles with native privileges, channel overwrites, staff mappings, EDITH AutoMod exemptions or unsafe hierarchy are excluded; native AutoMod exemptions are also checked when EDITH can inspect them. EDITH will not move color roles above staff; higher colored Discord roles may take visual precedence. Custom hex roles remain supported and are never automatically deleted. Chat Revive and Level Alerts integrate with the existing notification services; other alert roles are optional targets for staff announcements. No birth years, age labels or inferred gender are added. Pronouns are voluntary and visible on the holder's Discord profile.
+
 ## Database and backup safety
 
 A valid existing local database is never overwritten automatically. With missing local storage, the bot searches the configured backup channel for same-bot SQLite snapshots and validates them before atomic recovery; inaccessible or corrupt trusted backups fail closed. Invalid local files and orphaned sidecars require manual recovery.

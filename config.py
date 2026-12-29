@@ -75,6 +75,20 @@ COLOR_PALETTE = {
     "Green": (0x2ECC71, "🟢"),
     "Blue": (0x3498DB, "🔵"),
     "Pink": (0xFF69B4, "🌸"),
-    "Orange": (0xFF7F00, "🟠")
+    "Orange": (0xFF7F00, "🟠"),
+    "Violet": (0x8B5CF6, "🟣"),
+    "Lavender": (0xB8A0EF, "🟣"),
+    "Magenta": (0xD946EF, "🟣"),
+    "Crimson": (0xDC143C, "🔴"),
+    "Amber": (0xF59E0B, "🟡"),
+    "Lime": (0xA3E635, "🟢"),
+    "Teal": (0x14B8A6, "🟢"),
+    "Cyan": (0x22D3EE, "🔵"),
+    "Navy": (0x263C91, "🔵"),
+    "Sky": (0x7DD3FC, "🔵"),
+    "Silver": (0xBFC8D5, "⚪"),
+    "Slate": (0x708090, "⚫"),
+    "White": (0xFFFFFF, "⚪"),
+    "Black": (0x080808, "⚫")
 }
 

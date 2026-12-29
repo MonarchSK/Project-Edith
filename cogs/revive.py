@@ -8,6 +8,8 @@ from discord.ext import commands
 from datetime import datetime, timezone
 import config
 from core.security import allowed,selected_role,safe_self_role,manageable_role
+from core.role_hub import safe_public_role
+from core.routing import dedicated_backup_guild, is_backup_channel
 
 REVIVE_COOLDOWN_SECONDS = 7200
 REVIVE_ROLE_NAME = getattr(config, "REVIVE_ROLE_NAME", "Revive Pings")
@@ -64,6 +66,8 @@ class ReviveRoleToggleView(discord.ui.View):
         guild = interaction.guild
         member = interaction.user
 
+        if not guild or not isinstance(member,discord.Member) or member.bot or member.pending or dedicated_backup_guild(guild.id) or is_backup_channel(interaction.channel):
+            return await interaction.followup.send("Unavailable here.",ephemeral=True)
         role = await get_or_create_revive_role(interaction.client,guild)
         if not role:
             await interaction.followup.send("⚠️ Lacking bot permissions to manage roles.", ephemeral=True)
@@ -74,8 +78,14 @@ class ReviveRoleToggleView(discord.ui.View):
         bump_role=await selected_role(interaction.client,guild,"bump_role",getattr(config,"BUMP_PING_ROLE_NAME","Bump Pings"))
         if (bump_role and bump_role.id==role.id) or role.name.casefold()=="bump pings":
             return await interaction.followup.send("Bump Pings is managed by server staff.",ephemeral=True)
-        if not manageable_role(role,guild):
+        if not await safe_public_role(interaction.client,guild,role,allow_revive=True):
             return await interaction.followup.send("Revive role cannot be managed safely.",ephemeral=True)
+        if guild.me.guild_permissions.manage_guild:
+            try:
+                if any(role.id in rule.exempt_role_ids for rule in await guild.fetch_automod_rules()):
+                    return await interaction.followup.send("Revive role is protected.",ephemeral=True)
+            except discord.HTTPException:
+                return await interaction.followup.send("Could not verify role safety.",ephemeral=True)
         if role in member.roles:
             try:
                 await member.remove_roles(role, reason="Self-service revive ping opt-out")

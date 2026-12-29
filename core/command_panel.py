@@ -1,12 +1,13 @@
 """Persistent command navigator. Selection never executes or bypasses command checks."""
 import discord
 from core.presentation import make_embed, COLORS
+from core.role_hub import NEON
 from core.routing import guild_prefixes, dedicated_backup_guild, is_backup_channel
 
 PANEL_TITLE = "EDITH · Commands"
 
 SECTIONS = {
-    "Community": ("AFK", "Birthdays", "Confessions", "ColorRoles", "Nicknames", "Welcome"),
+    "Community": ("AFK", "Birthdays", "Confessions", "ColorRoles", "RoleHub", "Nicknames", "Welcome"),
     "Activity": ("Leveling", "Bumping", "Revive"),
     "Events": ("Giveaways", "Announcements"),
     "Voice & music": ("Music", "PrivateVC"),
@@ -44,7 +45,7 @@ def panel_pages(bot):
 
 async def panel_home(bot, guild):
     # The permanent panel is deliberately just a title and one dropdown.
-    return discord.Embed(title=PANEL_TITLE, color=COLORS["neutral"])
+    return discord.Embed(title=PANEL_TITLE, color=NEON)
 
 def command_link(bot, name, prefix, slash, p):
     if name in slash:
@@ -59,7 +60,7 @@ async def page_embed(bot, guild, key):
     if not page:
         return make_embed("Command center", "This menu has changed. Reopen /panel.", tone="warning")
     links = [command_link(bot,name,prefix,slash,p) for name in page[2]]
-    return discord.Embed(title=page[1], description=" · ".join(links), color=COLORS["neutral"])
+    return discord.Embed(title=page[1], description=" · ".join(links), color=NEON)
 
 async def detail_embed(bot,guild,name):
     _,prefix,slash=command_groups(bot)
@@ -73,7 +74,7 @@ async def detail_embed(bot,guild,name):
         signature=prefix[name].signature
         parts.append(f"`{p}{name}{' '+signature if signature else ''}`")
     desc=getattr(slash.get(name),"description",None) or getattr(prefix.get(name),"short_doc","")
-    return discord.Embed(title=name,description=" · ".join(parts)[:500]+("\n"+desc[:200] if desc else ""),color=COLORS["neutral"])
+    return discord.Embed(title=name,description=" · ".join(parts)[:500]+("\n"+desc[:200] if desc else ""),color=NEON)
 
 class CommandDetailSelect(discord.ui.Select):
     def __init__(self,bot,key):

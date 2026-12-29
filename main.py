@@ -396,6 +396,12 @@ class UtilityBot(commands.Bot):
             except Exception as e:
                 print(f"[ROLE SETUP ERROR in {guild.id}] {type(e).__name__}")
             try:
+                hub=self.get_cog("RoleHub")
+                if hub and await hub.refresh(guild):
+                    print(f"[ROLE NEXUS in {guild.id}] Panel refreshed")
+            except Exception as e:
+                print(f"[ROLE NEXUS ERROR in {guild.id}] {type(e).__name__}")
+            try:
                 success, msg = await update_command_channel_panel(self, guild)
                 print(f"[AUTO-PANEL in {guild.name}] {msg}")
             except Exception as e:

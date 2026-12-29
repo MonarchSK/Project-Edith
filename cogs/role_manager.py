@@ -1,5 +1,4 @@
 """Owner-approved additive role provisioning and conservative, explicit role cleanup."""
-import asyncio
 import json
 import secrets
 import sqlite3
@@ -13,6 +12,7 @@ from core.onboarding import safe_member_role
 from core.routing import dedicated_backup_guild, is_backup_channel
 from core.security import STAFF_TIERS, manageable_role, safe_self_role, private_security_log
 from cogs.leveling import MILESTONE_ROLES
+from core.role_hub import extra_role_specs, role_locks
 
 PROTECTED_NAMES = {"administrator", "mod", "head mod", "owner", "co-owner", "management",
                    "staff", "server booster", "nitro booster", "booster", "bots", "bot"}
@@ -23,6 +23,7 @@ def role_specs(guild):
              config.LEVEL_UP_PING_ROLE_NAME: 0}
     specs.update({name: color for name,color in MILESTONE_ROLES.values()})
     specs.update({name: color for name,(color,_) in config.COLOR_PALETTE.items()})
+    specs.update(extra_role_specs())
     specs.update({name: 0 for name in STAFF_TIERS})
     return {name: color for name,color in specs.items() if name}
 
@@ -58,7 +59,7 @@ def collect_ids(value, out):
 class RoleManager(commands.Cog):
     def __init__(self,bot):
         self.bot=bot
-        self.locks=defaultdict(asyncio.Lock)
+        self.locks=role_locks(bot)
         self.previews={}
 
     def mark_dirty(self):
@@ -81,7 +82,8 @@ class RoleManager(commands.Cog):
             managed=set(managed or [])
             created=[]; issues=[]
             updates={}
-            for name,color in role_specs(guild).items():
+            # New staff placeholders first, then community roles below them.
+            for name,color in sorted(role_specs(guild).items(),key=lambda item: item[0] not in STAFF_TIERS):
                 key=name.casefold()
                 if len(existing[key])>1:
                     issues.append(f"{name}: duplicate names")

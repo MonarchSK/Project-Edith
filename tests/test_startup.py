@@ -18,13 +18,13 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
             async with bot:
                 with patch.object(bot.tree, "sync", new=AsyncMock(return_value=[])):
                     await bot.setup_hook()
-                    self.assertEqual(len(bot.cogs), 25)
+                    self.assertEqual(len(bot.cogs), 26)
                     self.assertTrue(all(v == "OK" for v in bot.cog_load_status.values()))
                     self.assertIsNotNone(bot.guild_settings)
-                    for name in ("help", "sync", "rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo", "rolesetup", "roleclean", "rolemanage", "panel", "updatepanel"):
+                    for name in ("help", "sync", "rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo", "rolesetup", "roleclean", "rolemanage", "panel", "updatepanel", "roles", "rolespanel"):
                         self.assertIsNotNone(bot.get_command(name), name)
                     names = {command.name for command in bot.tree.get_commands()}
-                    self.assertTrue({"rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo", "rolesetup", "roleclean", "rolemanage", "panel", "updatepanel"}.issubset(names))
+                    self.assertTrue({"rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo", "rolesetup", "roleclean", "rolemanage", "panel", "updatepanel", "roles", "rolespanel"}.issubset(names))
                     self.assertTrue({"help", "version", "terms", "privacy"}.issubset(names))
                     self.assertIsNotNone(bot.get_command("version"))
                     directory_embed = await generate_command_directory_embed(
