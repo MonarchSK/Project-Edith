@@ -1,5 +1,6 @@
 """Persistent command navigator. Selection never executes or bypasses command checks."""
 import discord
+import config
 from core.presentation import make_embed, COLORS
 from core.role_hub import NEON
 from core.routing import guild_prefixes, dedicated_backup_guild, is_backup_channel
@@ -13,7 +14,7 @@ SECTIONS = {
     "Voice & music": ("Music", "PrivateVC"),
     "Support & safety": ("Tickets", "Moderation", "AutoMod", "AuditLogs"),
     "AI & dashboard": ("AIAssistant", "WebDashboard"),
-    "Server administration": ("ServerSettings", "SecuritySetup", "ServerAudit", "LayoutSetup", "DiscordMemoryBackup", "RoleManager"),
+    "Server administration": ("ServerSettings", "SecuritySetup", "ServerAudit", "LayoutSetup", "DiscordMemoryBackup", "RoleManager", "PanelDispatch"),
 }
 
 def command_groups(bot):
@@ -44,8 +45,10 @@ def panel_pages(bot):
     return pages
 
 async def panel_home(bot, guild):
-    # The permanent panel is deliberately just a title and one dropdown.
-    return discord.Embed(title=PANEL_TITLE, color=NEON)
+    embed = discord.Embed(title=PANEL_TITLE, color=NEON, description="**Your community control center.**\nExplore commands by category, then select an action to see how to use it.\nSlash and prefix commands supported.")
+    embed.set_image(url=config.COLOR_BANNER)
+    embed.set_footer(text="EDITH 2.0 • Command Matrix")
+    return embed
 
 def command_link(bot, name, prefix, slash, p):
     if name in slash:

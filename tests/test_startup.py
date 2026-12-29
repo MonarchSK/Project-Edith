@@ -18,10 +18,10 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
             async with bot:
                 with patch.object(bot.tree, "sync", new=AsyncMock(return_value=[])):
                     await bot.setup_hook()
-                    self.assertEqual(len(bot.cogs), 26)
+                    self.assertEqual(len(bot.cogs), 27)
                     self.assertTrue(all(v == "OK" for v in bot.cog_load_status.values()))
                     self.assertIsNotNone(bot.guild_settings)
-                    for name in ("help", "sync", "rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo", "rolesetup", "roleclean", "rolemanage", "panel", "updatepanel", "roles", "rolespanel"):
+                    for name in ("help", "sync", "rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo", "rolesetup", "roleclean", "rolemanage", "panel", "updatepanel", "roles", "rolespanel", "autopanels", "panelchannel"):
                         self.assertIsNotNone(bot.get_command(name), name)
                     names = {command.name for command in bot.tree.get_commands()}
                     self.assertTrue({"rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo", "rolesetup", "roleclean", "rolemanage", "panel", "updatepanel", "roles", "rolespanel"}.issubset(names))
@@ -45,9 +45,10 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
                     self.assertLessEqual(len(pages),25)
                     self.assertTrue(CommandPanel(bot).is_persistent())
                     home=await panel_home(bot, SimpleNamespace(id=1001,name="Chill-Verse"))
-                    self.assertIsNone(home.description)
+                    self.assertIn("community control center",home.description)
                     self.assertEqual(len(home.fields),0)
-                    self.assertLess(len(home),40)
+                    self.assertLess(len(home),250)
+                    self.assertTrue(home.image.url)
                     for key,_,items in pages:
                         page=await page_embed(bot, SimpleNamespace(id=1001,name="Chill-Verse"),key)
                         self.assertLessEqual(len(page),6000)

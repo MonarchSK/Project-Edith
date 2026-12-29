@@ -388,6 +388,12 @@ class UtilityBot(commands.Bot):
         self._initial_ready_done = True
 
         for guild in self.guilds:
+            dispatcher=self.get_cog("PanelDispatch")
+            try:
+                if dispatcher:
+                    await dispatcher.prepare(guild)
+            except Exception as e:
+                print(f"[AUTO-DISPATCH PREP ERROR in {guild.id}] {type(e).__name__}")
             try:
                 manager=self.get_cog("RoleManager")
                 if manager:
@@ -395,15 +401,23 @@ class UtilityBot(commands.Bot):
                     print(f"[ROLE SETUP in {guild.id}] {result}")
             except Exception as e:
                 print(f"[ROLE SETUP ERROR in {guild.id}] {type(e).__name__}")
+            dispatched=False
+            try:
+                if dispatcher and await dispatcher.enabled(guild):
+                    await dispatcher.dispatch(guild)
+                    dispatched=True
+            except Exception as e:
+                print(f"[AUTO-DISPATCH ERROR in {guild.id}] {type(e).__name__}")
             try:
                 hub=self.get_cog("RoleHub")
-                if hub and await hub.refresh(guild):
+                if not dispatched and hub and await hub.refresh(guild):
                     print(f"[ROLE NEXUS in {guild.id}] Panel refreshed")
             except Exception as e:
                 print(f"[ROLE NEXUS ERROR in {guild.id}] {type(e).__name__}")
             try:
-                success, msg = await update_command_channel_panel(self, guild)
-                print(f"[AUTO-PANEL in {guild.name}] {msg}")
+                if not dispatched:
+                    success, msg = await update_command_channel_panel(self, guild)
+                    print(f"[AUTO-PANEL in {guild.name}] {msg}")
             except Exception as e:
                 print(f"[AUTO-PANEL ERROR in {guild.name}] {e}")
 

@@ -112,7 +112,7 @@ class Confessions(commands.Cog):
         if getattr(config, "CONFESSION_BANNER", None):
             embed.set_image(url=config.CONFESSION_BANNER)
 
-        embed.add_field(name="Security", value="• 100% Identity scrubbed\n• Auto-sequential numbering", inline=False)
+        embed.add_field(name="Security", value="Your name is not included in the public confession.\nPlease do not include private information.", inline=False)
         embed.set_footer(text="Confessions Booth • Anonymous & Secure")
         return embed
 

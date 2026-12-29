@@ -225,11 +225,12 @@ class ColorRoles(commands.Cog):
             await member.remove_roles(*to_strip, reason="Clearing color roles")
 
     def create_panel_embed(self) -> discord.Embed:
-        return discord.Embed(title="EDITH · Color", color=NEON)
+        embed = discord.Embed(title="EDITH · Color Studio", color=NEON, description="**Personalize your profile.**\nSelect a preset, enter a custom hex code, or reset your color.")
+        embed.set_image(url=config.COLOR_BANNER)
+        return embed
 
     def compact_view(self):
         view=ColorPluginPanel(self)
-        view.remove_item(view.reset)
         return view
 
     @commands.command(name="color_panel")

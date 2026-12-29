@@ -477,8 +477,8 @@ class Tickets(commands.Cog):
         embed.add_field(
             name="🔒 Privacy & Security",
             value=(
-                "All channels are restricted exclusively to **you**, the **Directorate**, and **Server Administrators**.\n"
-                "Upon closing, an audit transcript is logged to staff records and a copy is sent to your DMs."
+                "Private tickets are visible to **you**, authorized staff and server administrators.\n"
+                "On closing, EDITH attempts to archive a transcript and send a DM copy."
             ),
             inline=False
         )
