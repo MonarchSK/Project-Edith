@@ -25,8 +25,7 @@ def is_privileged_override(member: discord.Member) -> bool:
         return False
     if member.guild_permissions.administrator:
         return True
-    director_role = getattr(config, "DIRECTOR_ROLE_NAME", "Director").lower()
-    return any(r.name.lower() == director_role for r in member.roles)
+    return False
 
 
 # --- Modal: Change Nickname ---

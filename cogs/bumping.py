@@ -5,7 +5,8 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from datetime import datetime, timezone
 import config
-from core.routing import is_command_message
+from core.routing import is_command_message,configured_channel
+from core.security import selected_role,safe_self_role,manageable_role
 
 BUMP_COOLDOWN_SECONDS = 7200       # 2 Hours
 BUMP_PRE_REMINDER_SECONDS = 6300   # 1 Hour 45 Minutes (15 min warning)
@@ -30,8 +31,10 @@ class BumpView(discord.ui.View):
         member = interaction.user
         role_name = getattr(config, "BUMP_PING_ROLE_NAME", "Bump Pings")
 
-        role = discord.utils.get(guild.roles, name=role_name)
+        role = await selected_role(interaction.client,guild,"bump_role",role_name)
         if not role:
+            if await interaction.client.guild_settings.get(guild.id,"bump_role") is not None or any(r.name.casefold()==role_name.casefold() for r in guild.roles):
+                return await interaction.followup.send("Configured bump role missing or ambiguous.",ephemeral=True)
             try:
                 role = await guild.create_role(
                     name=role_name,
@@ -43,6 +46,9 @@ class BumpView(discord.ui.View):
                 await interaction.followup.send("⚠️ Lacking permissions to manage roles.", ephemeral=True)
                 return
 
+        if not manageable_role(role,guild):
+            return await interaction.followup.send("Bump role cannot be managed safely.",ephemeral=True)
+        role_name=role.name
         if role in member.roles:
             try:
                 await member.remove_roles(role, reason="Self-service bump ping opt-out")
@@ -50,6 +56,9 @@ class BumpView(discord.ui.View):
             except discord.Forbidden:
                 await interaction.followup.send("❌ Discord rejected role change. Ensure Edith's role is above Bump Pings.", ephemeral=True)
         else:
+            bump_channel=await configured_channel(interaction.client,guild,"bump")
+            if not safe_self_role(role,guild,True,[bump_channel.id] if bump_channel else []):
+                return await interaction.followup.send("Bump role has unsafe permissions. Ask an administrator to remove elevated permissions such as Mention Everyone and Create Invite.",ephemeral=True)
             try:
                 await member.add_roles(role, reason="Self-service bump ping opt-in")
                 await interaction.followup.send(f"🔔 **{role_name} role assigned!** You'll be notified when the server can be bumped.", ephemeral=True)
@@ -273,8 +282,8 @@ class Bumping(commands.Cog):
                 continue
 
             role_name = getattr(config, "BUMP_PING_ROLE_NAME", "Bump Pings")
-            role = discord.utils.get(guild.roles, name=role_name)
-            mention_str = role.mention if role else "@here"
+            role = await selected_role(self.bot,guild,"bump_role",role_name)
+            mention_str = role.mention if role and not role.is_default() else ""
             elapsed = now - last_bump
 
             if elapsed >= BUMP_PRE_REMINDER_SECONDS and pre_reminder_sent == 0 and elapsed < BUMP_COOLDOWN_SECONDS:
@@ -303,7 +312,7 @@ class Bumping(commands.Cog):
                         content=f"🔔 {mention_str}",
                         embed=embed,
                         view=BumpView(),
-                        allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False)
+                        allowed_mentions=discord.AllowedMentions(roles=[role] if role and not role.is_default() else [], users=False, everyone=False)
                     )
                 except Exception as e:
                     print(f"[BUMP PRE-REMINDER ERROR] {e}")
@@ -333,7 +342,7 @@ class Bumping(commands.Cog):
                         content=f"📢 {mention_str}",
                         embed=embed,
                         view=BumpView(),
-                        allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False)
+                        allowed_mentions=discord.AllowedMentions(roles=[role] if role and not role.is_default() else [], users=False, everyone=False)
                     )
                 except Exception as e:
                     print(f"[BUMP FINAL REMINDER ERROR] {e}")

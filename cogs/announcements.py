@@ -5,16 +5,14 @@ from discord.ext import commands
 from datetime import datetime, timezone
 import config
 from core.routing import configured_channel
+from core.security import allowed, unique_named_role
 
 
-def is_announcement_authorized(member: discord.Member) -> bool:
-    if not isinstance(member, discord.Member):
+async def broadcast_allowed(bot,member,channel):
+    if not channel or not await allowed(bot,member,"broadcast",channel):
         return False
-    if member.guild_permissions.administrator:
-        return True
-    director_role = getattr(config, "DIRECTOR_ROLE_NAME", "Director").lower()
-    allowed_roles = {director_role, "authority", "admin", "administrator", "head mod"}
-    return any(r.name.lower() in allowed_roles for r in member.roles)
+    perms=channel.permissions_for(member)
+    return perms.view_channel and perms.send_messages
 
 
 async def get_target_channel(bot, guild: discord.Guild, channel: discord.TextChannel = None) -> discord.TextChannel:
@@ -27,7 +25,7 @@ async def get_target_channel(bot, guild: discord.Guild, channel: discord.TextCha
         target = discord.utils.get(guild.text_channels, name=name)
         if target:
             return target
-    return guild.system_channel or guild.text_channels[0]
+    return guild.system_channel or next(iter(guild.text_channels),None)
 
 
 def resolve_ping_mention(guild: discord.Guild, raw_ping: str) -> str | None:
@@ -49,12 +47,8 @@ def resolve_ping_mention(guild: discord.Guild, raw_ping: str) -> str | None:
         if role:
             return role.mention
 
-    clean_name = raw.lstrip("@").lower()
-    for role in guild.roles:
-        if role.name.lower() == clean_name:
-            return role.mention
-
-    return raw
+    role=unique_named_role(guild,raw.lstrip("@"))
+    return role.mention if role and not role.is_default() else None
 
 
 class BroadcastConfirmView(discord.ui.View):
@@ -66,7 +60,7 @@ class BroadcastConfirmView(discord.ui.View):
         self.ping_str = ping_str
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.author.id:
+        if interaction.user.id != self.author.id or not await broadcast_allowed(interaction.client,interaction.user,self.target_channel):
             await interaction.response.send_message("⛔ Only the drafting author can confirm this broadcast.", ephemeral=True)
             return False
         return True
@@ -89,8 +83,14 @@ class BroadcastConfirmView(discord.ui.View):
             )
             return
 
-        allowed_mentions = discord.AllowedMentions(everyone=True, roles=True, users=True)
-        content = self.ping_str if self.ping_str else None
+        content = self.ping_str or None
+        perms=self.target_channel.permissions_for(interaction.user)
+        role_match=re.fullmatch(r"<@&(\d+)>",content or "")
+        role=interaction.guild.get_role(int(role_match[1])) if role_match else None
+        if content in ("@everyone","@here") and not perms.mention_everyone or role and not (role.mentionable or perms.mention_everyone):
+            await interaction.followup.send("You are not permitted to send this ping.",ephemeral=True)
+            return
+        allowed_mentions=discord.AllowedMentions(everyone=bool(content in ("@everyone","@here") and perms.mention_everyone),roles=[role] if role else [],users=False,replied_user=False)
 
         try:
             await self.target_channel.send(content=content, embed=self.embed, allowed_mentions=allowed_mentions)
@@ -139,6 +139,10 @@ class AnnouncementModal(discord.ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
+
+        if not await broadcast_allowed(interaction.client,interaction.user,self.target_channel):
+            await interaction.followup.send("Not authorized for the destination.",ephemeral=True)
+            return
 
         if self.studio_message:
             try:
@@ -193,7 +197,7 @@ class Announcements(commands.Cog):
     @app_commands.command(name="announce", description="Broadcast a formal server announcement (High Authority only).")
     @app_commands.describe(channel="Target channel for announcement")
     async def slash_announce(self, interaction: discord.Interaction, channel: discord.TextChannel = None):
-        if not is_announcement_authorized(interaction.user):
+        if not await allowed(self.bot,interaction.user,"broadcast"):
             embed = discord.Embed(
                 title="⛔ Authority Clearance Required",
                 description="This protocol is strictly reserved for **Administrators**, **Directors**, and **Authority Staff**.",
@@ -203,11 +207,14 @@ class Announcements(commands.Cog):
             return
 
         destination = await get_target_channel(self.bot, interaction.guild, channel)
+        if not await broadcast_allowed(self.bot,interaction.user,destination):
+            await interaction.response.send_message("Not authorized for the destination.",ephemeral=True)
+            return
         await interaction.response.send_modal(AnnouncementModal(target_channel=destination))
 
     @commands.command(name="announce", aliases=["broadcast"])
     async def prefix_announce(self, ctx: commands.Context, channel: discord.TextChannel = None):
-        if not is_announcement_authorized(ctx.author):
+        if not await allowed(self.bot,ctx.author,"broadcast"):
             try:
                 await ctx.message.delete()
             except Exception:
@@ -216,6 +223,9 @@ class Announcements(commands.Cog):
             return
 
         destination = await get_target_channel(self.bot, ctx.guild, channel)
+        if not await broadcast_allowed(self.bot,ctx.author,destination):
+            await ctx.send("Not authorized for the destination.")
+            return
         try:
             await ctx.message.delete()
         except Exception:
@@ -233,7 +243,7 @@ class Announcements(commands.Cog):
         studio_msg = None
 
         async def btn_callback(interaction: discord.Interaction):
-            if interaction.user.id != ctx.author.id:
+            if interaction.user.id != ctx.author.id or not await broadcast_allowed(self.bot,interaction.user,destination):
                 await interaction.response.send_message("⛔ Only the command invoker can open this studio prompt.", ephemeral=True)
                 return
             await interaction.response.send_modal(AnnouncementModal(target_channel=destination, studio_message=studio_msg))

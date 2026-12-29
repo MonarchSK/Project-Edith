@@ -9,6 +9,7 @@ from discord.ext import commands
 from datetime import datetime, timezone
 import config
 from core.routing import configured_channel, private_log_channel
+from core.security import allowed, staff_map
 
 TEAM_QUESTION_POOL = [
     "What motivated you to apply for our staff team?",
@@ -24,16 +25,6 @@ TEAM_QUESTION_POOL = [
 TICKET_CATEGORY_NAME = "📂 TICKETS & DISPATCH"
 
 
-def is_ticket_staff(member: discord.Member) -> bool:
-    if not isinstance(member, discord.Member):
-        return False
-    if member.guild_permissions.administrator or member.guild_permissions.manage_channels:
-        return True
-    director_role = getattr(config, "DIRECTOR_ROLE_NAME", "Director").lower()
-    allowed = {director_role, "authority", "admin", "administrator", "head mod", "moderator", "mod"}
-    return any(r.name.lower() in allowed for r in member.roles)
-
-
 def sanitize_channel_name(name: str) -> str:
     """Sanitizes username strings into Discord-safe channel names."""
     clean = re.sub(r"[^a-zA-Z0-9_-]", "", name.lower())
@@ -43,7 +34,7 @@ def sanitize_channel_name(name: str) -> str:
 async def get_director_log_channel(bot, guild: discord.Guild):
     """Finds the most suitable channel for archiving transcripts."""
     channel = await configured_channel(bot,guild,"ticket_logs")
-    if channel:
+    if private_log_channel(channel,guild):
         return channel
 
     for name in ["ticket-logs", "mod-logs", "audit-logs", "bot-errors"]:
@@ -75,7 +66,7 @@ async def get_or_create_ticket_category(bot, guild: discord.Guild) -> discord.Ca
 async def generate_channel_transcript(channel: discord.TextChannel) -> tuple[io.BytesIO, int]:
     """Scrapes message history chronologically and formats into a UTF-8 text file."""
     messages = []
-    async for msg in channel.history(limit=1000, oldest_first=True):
+    async for msg in channel.history(limit=1001, oldest_first=True):
         time_str = msg.created_at.strftime("%Y-%m-%d %H:%M:%S UTC")
         author_str = f"{msg.author} ({msg.author.id})"
         content = msg.content or "[No Text Content]"
@@ -95,6 +86,8 @@ async def generate_channel_transcript(channel: discord.TextChannel) -> tuple[io.
 
         messages.append(f"[{time_str}] {author_str}:\n  {content}{attachments_str}{embeds_str}\n")
 
+    if len(messages)>1000:
+        raise ValueError("Ticket exceeds the 1000-message archive limit; export manually before closing.")
     transcript_text = (
         f"=====================================================\n"
         f"TRANSCRIPT FOR CHANNEL: #{channel.name}\n"
@@ -153,24 +146,13 @@ async def create_locked_channel(
         )
     }
 
-    director_name = getattr(config, "DIRECTOR_ROLE_NAME", "Director")
-    director_role = discord.utils.get(guild.roles, name=director_name)
-    if director_role:
-        overwrites[director_role] = discord.PermissionOverwrite(
-            view_channel=True,
-            read_messages=True,
-            send_messages=True,
-            manage_channels=True,
-            attach_files=True
-        )
-
+    mapping = await staff_map(interaction.client,guild)
     for role in guild.roles:
-        if role.permissions.administrator or role.name.lower() in ["admin", "administrator", "head mod"]:
+        tier = (mapping or {}).get(str(role.id),0)
+        eligible = (tier >= 2 or (tier == 1 and prefix == "ticket")) if mapping is not None else role.permissions.manage_channels
+        if not role.is_default() and not role.managed and eligible and (role.permissions.manage_messages or role.permissions.manage_channels):
             overwrites[role] = discord.PermissionOverwrite(
-                view_channel=True,
-                read_messages=True,
-                send_messages=True,
-                attach_files=True
+                view_channel=True, read_messages=True, send_messages=True, attach_files=True, read_message_history=True
             )
 
     try:
@@ -192,11 +174,12 @@ async def create_locked_channel(
             """, (channel.id, guild.id, member.id, prefix))
             await interaction.client.db.commit()
         except Exception:
-            pass
+            await channel.delete(reason="Ticket registration failed")
+            return None
 
     embed = discord.Embed(
         title=title,
-        description=f"🔒 **Locked Private Session**\nAuthorized Viewers: {member.mention}, Directors & Server Administrators.\n",
+        description=f"🔒 **Locked Private Session**\nAuthorized Viewers: {member.mention}, Authorized staff & Server Administrators.\n",
         color=color,
         timestamp=datetime.now(timezone.utc)
     )
@@ -207,14 +190,12 @@ async def create_locked_channel(
     embed.set_footer(text="Project-Edith • Private Dispatch")
 
     notification_content = f"🔔 Notification: {member.mention}"
-    if director_role:
-        notification_content += f" | {director_role.mention}"
 
     await channel.send(
         content=notification_content,
         embed=embed,
         view=ActiveTicketControls(),
-        allowed_mentions=discord.AllowedMentions(roles=True, users=True)
+        allowed_mentions=discord.AllowedMentions(everyone=False,roles=False,users=[member],replied_user=False)
     )
     return channel
 
@@ -380,119 +361,70 @@ class BotComplaintModal(discord.ui.Modal, title="⚠️ Bot Complaint / Bug Repo
             await interaction.followup.send("⚠️ Failed to submit complaint room. Check bot permissions.", ephemeral=True)
 
 
+async def ticket_record(interaction):
+    if not interaction.guild or not isinstance(interaction.channel,discord.TextChannel):
+        return None
+    async with interaction.client.db.execute(
+        "SELECT user_id,ticket_type FROM tickets WHERE guild_id=? AND channel_id=?",
+        (interaction.guild_id,interaction.channel.id)) as cur:
+        return await cur.fetchone()
+
+
 class ActiveTicketControls(discord.ui.View):
+    closing = set()
+
     def __init__(self):
         super().__init__(timeout=None)
 
     @discord.ui.button(label="Claim Channel", style=discord.ButtonStyle.secondary, emoji="📌", custom_id="claim_ticket_btn")
     async def claim(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if not is_ticket_staff(interaction.user):
-            await interaction.response.send_message("⛔ Only server staff or Directors can claim tickets.", ephemeral=True)
+        record = await ticket_record(interaction)
+        action = "ticket_claim" if record and record[1]=="ticket" else "ticket_close"
+        if not record or not await allowed(interaction.client,interaction.user,action):
+            await interaction.response.send_message("Only authorized staff can claim tracked tickets.",ephemeral=True)
             return
-
-        button.disabled = True
-        button.label = f"Claimed by {interaction.user.display_name[:16]}"
-        button.style = discord.ButtonStyle.success
+        button.disabled=True
+        button.label=f"Claimed by {interaction.user.display_name[:16]}"
+        button.style=discord.ButtonStyle.success
         await interaction.response.edit_message(view=self)
-        await interaction.followup.send(f"📌 {interaction.user.mention} is now handling this channel.")
 
     @discord.ui.button(label="Close & Delete", style=discord.ButtonStyle.danger, emoji="🔒", custom_id="close_ticket_btn")
     async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
-        channel = interaction.channel
-        creator_id = extract_creator_id(channel.topic)
-
-        if hasattr(interaction.client, "db") and interaction.client.db and not creator_id:
-            try:
-                async with interaction.client.db.execute("SELECT user_id FROM tickets WHERE guild_id = ? AND channel_id = ?", (interaction.guild_id,channel.id,)) as cur:
-                    row = await cur.fetchone()
-                    if row:
-                        creator_id = row[0]
-            except Exception:
-                pass
-
-        if not is_ticket_staff(interaction.user) and interaction.user.id != creator_id:
-            await interaction.response.send_message("⛔ Only staff or the ticket creator may close this channel.", ephemeral=True)
+        record=await ticket_record(interaction)
+        channel=interaction.channel
+        if not record or (interaction.user.id!=record[0] and not await allowed(interaction.client,interaction.user,"ticket_close")):
+            await interaction.response.send_message("Only authorized staff or the registered ticket creator may close this ticket.",ephemeral=True)
             return
-
-        await interaction.response.defer()
-        await channel.send("📑 Compiling full audit transcript and dispatching records...")
-
-        buffer, count = await generate_channel_transcript(channel)
-        raw_bytes = buffer.getvalue()
-        filename = f"transcript-{channel.name}-{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.txt"
-
-        dm_delivered = False
-        if creator_id:
-            target_user = interaction.guild.get_member(creator_id)
-            if not target_user:
-                try:
-                    target_user = await interaction.client.fetch_user(creator_id)
-                except Exception:
-                    target_user = None
-
-            if target_user:
-                user_file = discord.File(io.BytesIO(raw_bytes), filename=filename)
-                user_embed = discord.Embed(
-                    title="📑 Your Ticket Has Been Closed",
-                    description=(
-                        f"Hello **{target_user.name}**, your session in **#{channel.name}** "
-                        f"on **{interaction.guild.name}** has been marked as closed.\n\n"
-                        f"A full transcript of your conversation is attached below for your records."
-                    ),
-                    color=discord.Color.from_rgb(88, 101, 242),
-                    timestamp=datetime.now(timezone.utc)
-                )
-                user_embed.add_field(name="Closed By", value=interaction.user.name, inline=True)
-                user_embed.add_field(name="Archived Messages", value=f"`{count}` messages", inline=True)
-                user_embed.set_footer(text=f"{interaction.guild.name} • Support Records")
-
-                try:
-                    await target_user.send(embed=user_embed, file=user_file)
-                    dm_delivered = True
-                except discord.Forbidden:
-                    dm_delivered = False
-                except Exception as e:
-                    print(f"[USER DM TRANSCRIPT ERROR] {e}")
-                    dm_delivered = False
-
-        if hasattr(interaction.client, "db") and interaction.client.db:
-            try:
-                await interaction.client.db.execute("DELETE FROM tickets WHERE guild_id = ? AND channel_id = ?", (interaction.guild_id,channel.id,))
-                await interaction.client.db.commit()
-            except Exception:
-                pass
-
-        log_channel = await get_director_log_channel(interaction.client,interaction.guild)
-        if log_channel:
-            staff_file = discord.File(io.BytesIO(raw_bytes), filename=filename)
-            log_embed = discord.Embed(
-                title="🗄️ Closed Ticket Archive",
-                description="A private session has been finalized and purged from the server.",
-                color=discord.Color.dark_grey(),
-                timestamp=datetime.now(timezone.utc)
-            )
-            log_embed.add_field(name="Channel Name", value=f"`#{channel.name}`", inline=True)
-            log_embed.add_field(name="Closed By", value=interaction.user.mention, inline=True)
-            log_embed.add_field(name="Archived Messages", value=f"`{count}` messages", inline=True)
-            log_embed.add_field(
-                name="Creator DM Status",
-                value="✅ Successfully Delivered" if dm_delivered else "⚠️ Not Delivered (DMs Closed / User Left)",
-                inline=True
-            )
-            log_embed.add_field(name="Channel Topic", value=channel.topic or "*None*", inline=False)
-            log_embed.set_footer(text="Project-Edith • Security Audit Vault")
-
-            try:
-                await log_channel.send(embed=log_embed, file=staff_file)
-            except Exception as e:
-                print(f"[STAFF LOG DISPATCH ERROR] {e}")
-
-        await channel.send("🔒 **Archive complete.** Deleting channel in 5 seconds...")
-        await asyncio.sleep(5)
+        key=(interaction.guild_id,channel.id)
+        if key in self.closing:
+            await interaction.response.send_message("Ticket closure is already in progress.",ephemeral=True)
+            return
+        self.closing.add(key)
         try:
-            await channel.delete(reason=f"Closed by {interaction.user} (Transcript archived & DM dispatched)")
-        except Exception:
-            pass
+            await interaction.response.defer(ephemeral=True)
+            log_channel=await get_director_log_channel(interaction.client,interaction.guild)
+            if not log_channel or log_channel.id==channel.id:
+                await interaction.followup.send("No separate private archive channel is configured. Ticket retained.",ephemeral=True)
+                return
+            buffer,count=await generate_channel_transcript(channel)
+            data=buffer.getvalue()
+            filename=f"transcript-{channel.id}.txt"
+            await log_channel.send(
+                content=f"Ticket archive: {channel.name} | closed by {interaction.user.id} | {count} messages",
+                file=discord.File(io.BytesIO(data),filename=filename),allowed_mentions=discord.AllowedMentions.none())
+            creator=interaction.guild.get_member(record[0])
+            if creator:
+                try:
+                    await creator.send("Your ticket transcript:",file=discord.File(io.BytesIO(data),filename=filename))
+                except discord.HTTPException:
+                    pass
+            await channel.delete(reason=f"Archived ticket closed by {interaction.user.id}")
+            await interaction.client.db.execute("DELETE FROM tickets WHERE guild_id=? AND channel_id=?",key)
+            await interaction.client.db.commit()
+        except (discord.HTTPException,ValueError) as error:
+            await interaction.followup.send(f"Closure could not finish: {error}. No unarchived ticket was intentionally deleted.",ephemeral=True)
+        finally:
+            self.closing.discard(key)
 
 
 class TicketPluginView(discord.ui.View):

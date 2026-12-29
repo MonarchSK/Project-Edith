@@ -11,6 +11,9 @@ CHANNEL_FIELDS = {
     "ticket_logs": "TICKET_LOGS_CHANNEL_ID",
     "welcome": "WELCOME_CHANNEL_ID",
     "ticket_category": "TICKET_CATEGORY_ID",
+    "bump": "BUMP_CHANNEL_ID",
+    "ai": "AI_CHANNEL_ID",
+    "giveaways": "GIVEAWAY_CHANNEL_ID",
 }
 
 

@@ -18,13 +18,13 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
             async with bot:
                 with patch.object(bot.tree, "sync", new=AsyncMock(return_value=[])):
                     await bot.setup_hook()
-                    self.assertEqual(len(bot.cogs), 18)
+                    self.assertEqual(len(bot.cogs), 21)
                     self.assertTrue(all(v == "OK" for v in bot.cog_load_status.values()))
                     self.assertIsNotNone(bot.guild_settings)
-                    for name in ("help", "sync", "rank", "afk", "play", "backup", "serverconfig"):
+                    for name in ("help", "sync", "rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup"):
                         self.assertIsNotNone(bot.get_command(name), name)
                     names = {command.name for command in bot.tree.get_commands()}
-                    self.assertTrue({"rank", "afk", "play", "backup", "serverconfig"}.issubset(names))
+                    self.assertTrue({"rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup"}.issubset(names))
                     # Exercise real cog database paths for the same member in two guilds.
                     guild_a = SimpleNamespace(id=1001)
                     guild_b = SimpleNamespace(id=1002)

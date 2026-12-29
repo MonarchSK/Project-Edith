@@ -4,21 +4,11 @@ from discord import app_commands
 from discord.ext import commands
 from datetime import datetime, timezone
 import config
+from core.security import allowed, staff_map
 
 PRIVATE_VC_CATEGORY_NAME = "🔊 PRIVATE VOICE LOUNGES"
 PRIVATE_VC_PANEL_CHANNEL_NAME = "private-vc"
 UNJOINED_CLEANUP_SECONDS = 60
-
-
-def is_vc_authority(member: discord.Member) -> bool:
-    """Checks if a member is an Administrator, Director, or Authority role holder."""
-    if not isinstance(member, discord.Member):
-        return False
-    if member.guild_permissions.administrator:
-        return True
-    director_role = getattr(config, "DIRECTOR_ROLE_NAME", "Director").lower()
-    allowed_roles = {director_role, "authority", "admin", "administrator"}
-    return any(r.name.lower() in allowed_roles for r in member.roles)
 
 
 async def get_or_create_vc_category(guild: discord.Guild) -> discord.CategoryChannel | None:
@@ -46,6 +36,11 @@ class InviteMemberSelect(discord.ui.UserSelect):
         await interaction.response.defer(ephemeral=True)
         if not self.voice_channel or self.voice_channel not in interaction.guild.voice_channels:
             await interaction.followup.send("❌ That Private VC no longer exists.", ephemeral=True)
+            return
+
+        owner_id=await self.cog.get_vc_owner(interaction.guild_id,self.voice_channel.id)
+        if owner_id is None or (interaction.user.id!=owner_id and not await allowed(interaction.client,interaction.user,"private_vc_staff")):
+            await interaction.followup.send("You are not authorized to manage this room.",ephemeral=True)
             return
 
         invited_mentions = []
@@ -94,6 +89,11 @@ class RevokeMemberSelect(discord.ui.UserSelect):
             await interaction.followup.send("❌ That Private VC no longer exists.", ephemeral=True)
             return
 
+        owner_id=await self.cog.get_vc_owner(interaction.guild_id,self.voice_channel.id)
+        if owner_id is None or (interaction.user.id!=owner_id and not await allowed(interaction.client,interaction.user,"private_vc_staff")):
+            await interaction.followup.send("You are not authorized to manage this room.",ephemeral=True)
+            return
+
         removed_mentions = []
         blocked_staff = []
 
@@ -103,9 +103,9 @@ class RevokeMemberSelect(discord.ui.UserSelect):
                 continue
 
             # Prevent removing the room owner or high authority staff (unless actor is also authority)
-            if member.id == self.owner_id and not is_vc_authority(interaction.user):
+            if member.id == owner_id:
                 continue
-            if is_vc_authority(member) and not interaction.user.guild_permissions.administrator:
+            if await allowed(interaction.client,member,"private_vc_staff") and not interaction.user.guild_permissions.administrator:
                 blocked_staff.append(member.mention)
                 continue
 
@@ -198,18 +198,10 @@ class CreatePrivateVCModal(discord.ui.Modal, title="🔒 Create Private Voice Ch
             )
         }
 
-        # Grant join & management access to Director, Authority, and Admin roles
-        director_name = getattr(config, "DIRECTOR_ROLE_NAME", "Director").lower()
+        mapping=await staff_map(interaction.client,guild)
         for role in guild.roles:
-            if role.permissions.administrator or role.name.lower() in {director_name, "authority", "admin", "administrator"}:
-                overwrites[role] = discord.PermissionOverwrite(
-                    view_channel=True,
-                    connect=True,
-                    speak=True,
-                    stream=True,
-                    move_members=True,
-                    manage_channels=True
-                )
+            if not role.is_default() and not role.managed and role.permissions.manage_channels and (mapping is None or mapping.get(str(role.id),0)>=4):
+                overwrites[role]=discord.PermissionOverwrite(view_channel=True,connect=True,speak=True,stream=True)
 
         try:
             vc = await guild.create_voice_channel(
@@ -260,6 +252,9 @@ class StaffTargetVCSelect(discord.ui.ChannelSelect):
         self.mode = mode
 
     async def callback(self, interaction: discord.Interaction):
+        if not await allowed(interaction.client,interaction.user,"private_vc_staff"):
+            await interaction.response.send_message("Not authorized.",ephemeral=True)
+            return
         target_chan = self.values[0]
         vc = interaction.guild.get_channel(target_chan.id)
         if not vc or not isinstance(vc, discord.VoiceChannel):
@@ -319,7 +314,7 @@ class PrivateVCPanelView(discord.ui.View):
             )
             return
 
-        if is_vc_authority(interaction.user):
+        if await allowed(interaction.client,interaction.user,"private_vc_staff"):
             view = discord.ui.View(timeout=120)
             view.add_item(StaffTargetVCSelect(self.cog, mode="invite"))
             await interaction.response.send_message(
@@ -353,7 +348,7 @@ class PrivateVCPanelView(discord.ui.View):
             )
             return
 
-        if is_vc_authority(interaction.user):
+        if await allowed(interaction.client,interaction.user,"private_vc_staff"):
             view = discord.ui.View(timeout=120)
             view.add_item(StaffTargetVCSelect(self.cog, mode="remove_user"))
             await interaction.response.send_message(
@@ -377,7 +372,7 @@ class PrivateVCPanelView(discord.ui.View):
     )
     async def delete_vc_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         # 1. If the user is an Authority/Director/Admin currently sitting inside a tracked Private VC, delete that VC
-        if is_vc_authority(interaction.user) and interaction.user.voice and interaction.user.voice.channel:
+        if await allowed(interaction.client,interaction.user,"private_vc_staff") and interaction.user.voice and interaction.user.voice.channel:
             current_vc = interaction.user.voice.channel
             if await self.cog.get_vc_owner(current_vc.guild.id,current_vc.id):
                 await interaction.response.defer(ephemeral=True)
@@ -394,7 +389,7 @@ class PrivateVCPanelView(discord.ui.View):
             return
 
         # 3. Allow Authority/Directors/Admins to pick any active Private VC to delete
-        if is_vc_authority(interaction.user):
+        if await allowed(interaction.client,interaction.user,"private_vc_staff"):
             view = discord.ui.View(timeout=120)
             view.add_item(StaffTargetVCSelect(self.cog, mode="delete"))
             await interaction.response.send_message(

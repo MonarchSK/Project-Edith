@@ -3,6 +3,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 import config
+from core.security import safe_self_role,unique_named_role
 
 
 class HexColorModal(discord.ui.Modal, title="🎨 Custom Color Plugin"):
@@ -43,11 +44,11 @@ class HexColorModal(discord.ui.Modal, title="🎨 Custom Color Plugin"):
         role_name = f"Custom #{raw_hex.upper()}"
         member = interaction.user
 
-        # Strip previous colors and clean up unused custom roles
-        await self.cog.strip_existing_color_roles(member, purge_empty_custom=True)
 
         guild = interaction.guild
-        custom_role = discord.utils.get(guild.roles, name=role_name)
+        custom_role = unique_named_role(guild,role_name)
+        if not custom_role and any(r.name.casefold()==role_name.casefold() for r in guild.roles):
+            return await interaction.followup.send("Ambiguous color role. Ask an administrator.",ephemeral=True)
 
         if not custom_role:
             try:
@@ -67,6 +68,9 @@ class HexColorModal(discord.ui.Modal, title="🎨 Custom Color Plugin"):
             except Exception as e:
                 print(f"[HEX ROLE CREATION ERROR] {e}")
 
+        if not safe_self_role(custom_role,guild):
+            return await interaction.followup.send("Unsafe color role permissions or hierarchy.",ephemeral=True)
+        await self.cog.strip_existing_color_roles(member)
         try:
             await member.add_roles(custom_role, reason="User applied custom hex color")
             await interaction.followup.send(f"✨ Custom color **#{raw_hex.upper()}** assigned successfully!", ephemeral=True)
@@ -112,14 +116,15 @@ class ColorDropdown(discord.ui.Select):
         choice = self.values[0]
         member = interaction.user
 
-        await self.cog.strip_existing_color_roles(member, purge_empty_custom=True)
-
         if choice == "REMOVE":
+            await self.cog.strip_existing_color_roles(member)
             await interaction.followup.send("🧹 Color role removed. Restored server default.", ephemeral=True)
             return
 
         guild = interaction.guild
-        target_role = discord.utils.get(guild.roles, name=choice)
+        target_role = unique_named_role(guild,choice)
+        if not target_role and any(r.name.casefold()==choice.casefold() for r in guild.roles):
+            return await interaction.followup.send("Ambiguous color role.",ephemeral=True)
         palette = getattr(config, "COLOR_PALETTE", {})
 
         if not target_role and choice in palette:
@@ -142,6 +147,9 @@ class ColorDropdown(discord.ui.Select):
             await interaction.followup.send("❌ Target color role could not be resolved.", ephemeral=True)
             return
 
+        if not safe_self_role(target_role,guild):
+            return await interaction.followup.send("Unsafe color role permissions or hierarchy.",ephemeral=True)
+        await self.cog.strip_existing_color_roles(member)
         try:
             await member.add_roles(target_role, reason="User selected preset color")
             emoji = palette.get(choice, (None, "✨"))[1]
@@ -178,7 +186,7 @@ class ColorRoles(commands.Cog):
 
     async def strip_existing_color_roles(self, member: discord.Member, purge_empty_custom: bool = False):
         palette = getattr(config, "COLOR_PALETTE", {})
-        to_strip = [r for r in member.roles if r.name in palette or r.name.startswith("Custom #")]
+        to_strip = [r for r in member.roles if (r.name in palette or r.name.startswith("Custom #")) and safe_self_role(r,member.guild)]
 
         if to_strip:
             try:
@@ -186,17 +194,7 @@ class ColorRoles(commands.Cog):
             except discord.Forbidden:
                 pass
 
-        # Clean up empty custom roles to prevent hitting Discord's 250 role limit
-        if purge_empty_custom and member.guild.me.guild_permissions.manage_roles:
-            for role in to_strip:
-                if role.name.startswith("Custom #"):
-                    # Check if any remaining member holds this custom role
-                    remaining_members = [m for m in role.members if m.id != member.id]
-                    if not remaining_members:
-                        try:
-                            await role.delete(reason="Purging unused custom hex role")
-                        except Exception:
-                            pass
+        # Do not delete roles by name: even empty roles may be administrator-owned.
 
     def create_panel_embed(self) -> discord.Embed:
         embed = discord.Embed(
@@ -238,3 +236,4 @@ class ColorRoles(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(ColorRoles(bot))
+

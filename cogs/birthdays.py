@@ -119,6 +119,9 @@ class MasterSetModal(discord.ui.Modal):
         self.add_item(self.month)
 
     async def on_submit(self, interaction: discord.Interaction):
+        if not interaction.guild or not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("Administrators only.",ephemeral=True)
+            return
         await interaction.response.defer(ephemeral=True)
 
         try:
@@ -164,6 +167,9 @@ class DirectorMemberSelect(discord.ui.UserSelect):
         self.cog = cog
 
     async def callback(self, interaction: discord.Interaction):
+        if not interaction.guild or not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("Administrators only.",ephemeral=True)
+            return
         try:
             selected_user = self.values[0]
             member = interaction.guild.get_member(selected_user.id) or selected_user
@@ -185,6 +191,9 @@ class DirectorTriggerSelect(discord.ui.UserSelect):
         self.cog = cog
 
     async def callback(self, interaction: discord.Interaction):
+        if not interaction.guild or not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("Administrators only.",ephemeral=True)
+            return
         await interaction.response.defer(ephemeral=True)
         try:
             selected_user = self.values[0]
@@ -206,12 +215,18 @@ class MasterActionView(discord.ui.View):
 
     @discord.ui.button(label="Set / Update Member Birthday", style=discord.ButtonStyle.primary, emoji="✍️")
     async def btn_set_member(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not interaction.guild or not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("Administrators only.",ephemeral=True)
+            return
         view = discord.ui.View(timeout=120)
         view.add_item(DirectorMemberSelect(self.cog))
         await interaction.response.edit_message(content="Select a server member to set their birthday:", view=view)
 
     @discord.ui.button(label="Force Announce Wish", style=discord.ButtonStyle.success, emoji="📢")
     async def btn_trigger_wish(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not interaction.guild or not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("Administrators only.",ephemeral=True)
+            return
         view = discord.ui.View(timeout=120)
         view.add_item(DirectorTriggerSelect(self.cog))
         await interaction.response.edit_message(content="Select a member to immediately post their birthday celebration:", view=view)
@@ -316,8 +331,7 @@ class CleanBirthdayView(discord.ui.View):
         custom_id="bday_master_clean"
     )
     async def master_override(self, interaction: discord.Interaction, button: discord.ui.Button):
-        has_director = any(r.name == config.DIRECTOR_ROLE_NAME for r in getattr(interaction.user, "roles", []))
-        if not (has_director or interaction.user.guild_permissions.administrator):
+        if not interaction.user.guild_permissions.administrator:
             await interaction.response.send_message("⛔ Only Directors and Admins can use Master Register.", ephemeral=True)
             return
 

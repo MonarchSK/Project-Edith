@@ -6,6 +6,7 @@ from discord import app_commands
 from discord.ext import commands
 from datetime import datetime, timezone
 import config
+from core.security import allowed,selected_role,safe_self_role,manageable_role
 
 REVIVE_COOLDOWN_SECONDS = 7200
 REVIVE_ROLE_NAME = getattr(config, "REVIVE_ROLE_NAME", "Revive Pings")
@@ -31,19 +32,11 @@ ENGAGING_CONVERSATION_TOPICS = [
 ]
 
 
-def is_revive_authorized(member: discord.Member) -> bool:
-    if not isinstance(member, discord.Member):
-        return False
-    if member.guild_permissions.administrator:
-        return True
-    director_role = getattr(config, "DIRECTOR_ROLE_NAME", "Director").lower()
-    allowed_roles = {director_role, "authority", "admin", "administrator", "head mod"}
-    return any(r.name.lower() in allowed_roles for r in member.roles)
-
-
-async def get_or_create_revive_role(guild: discord.Guild) -> discord.Role | None:
-    role = discord.utils.get(guild.roles, name=REVIVE_ROLE_NAME)
+async def get_or_create_revive_role(bot,guild: discord.Guild) -> discord.Role | None:
+    role = await selected_role(bot,guild,"revive_role",REVIVE_ROLE_NAME)
     if not role:
+        if await bot.guild_settings.get(guild.id,"revive_role") is not None or any(r.name.casefold()==REVIVE_ROLE_NAME.casefold() for r in guild.roles):
+            return None
         try:
             role = await guild.create_role(
                 name=REVIVE_ROLE_NAME,
@@ -71,21 +64,25 @@ class ReviveRoleToggleView(discord.ui.View):
         guild = interaction.guild
         member = interaction.user
 
-        role = await get_or_create_revive_role(guild)
+        role = await get_or_create_revive_role(interaction.client,guild)
         if not role:
             await interaction.followup.send("⚠️ Lacking bot permissions to manage roles.", ephemeral=True)
             return
 
+        if not manageable_role(role,guild):
+            return await interaction.followup.send("Revive role cannot be managed safely.",ephemeral=True)
         if role in member.roles:
             try:
                 await member.remove_roles(role, reason="Self-service revive ping opt-out")
-                await interaction.followup.send(f"🔕 You have removed the **{REVIVE_ROLE_NAME}** role.", ephemeral=True)
+                await interaction.followup.send(f"🔕 You have removed the **{role.name}** role.", ephemeral=True)
             except discord.Forbidden:
                 await interaction.followup.send("❌ Discord rejected role change. Ensure Edith's role is above Revive Pings.", ephemeral=True)
         else:
+            if not safe_self_role(role,guild):
+                return await interaction.followup.send("Revive role contains unsafe permissions.",ephemeral=True)
             try:
                 await member.add_roles(role, reason="Self-service revive ping opt-in")
-                await interaction.followup.send(f"🔔 **{REVIVE_ROLE_NAME} role assigned!**", ephemeral=True)
+                await interaction.followup.send(f"🔔 **{role.name} role assigned!**", ephemeral=True)
             except discord.Forbidden:
                 await interaction.followup.send("❌ Discord rejected role change. Ensure Edith's role is above Revive Pings.", ephemeral=True)
 
@@ -180,7 +177,7 @@ class Revive(commands.Cog):
     @app_commands.command(name="revive", description="Alert opt-in revive members to awaken chat discussions (Authority only).")
     @app_commands.describe(topic="Optional custom question or topic to start discussion")
     async def slash_revive(self, interaction: discord.Interaction, topic: str = None):
-        if not is_revive_authorized(interaction.user):
+        if not await allowed(self.bot,interaction.user,"revive"):
             embed = discord.Embed(
                 title="⛔ Authority Clearance Required",
                 description="The chat revive command is restricted to **Administrators**, **Directors**, and **Authority Staff**.",
@@ -202,8 +199,8 @@ class Revive(commands.Cog):
 
         await interaction.response.defer(ephemeral=True)
 
-        role = await get_or_create_revive_role(interaction.guild)
-        role_mention = role.mention if role else "@here"
+        role = await get_or_create_revive_role(self.bot,interaction.guild)
+        role_mention = role.mention if role else "Chat revive"
 
         await self.save_revive_timestamp(interaction.guild_id, interaction.user.id)
 
@@ -214,7 +211,7 @@ class Revive(commands.Cog):
                 content=f"📢 {role_mention}",
                 embed=embed,
                 view=self.active_view,
-                allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False)
+                allowed_mentions=discord.AllowedMentions(roles=[role] if role else False, users=False, everyone=False)
             )
             await interaction.followup.send("✅ Chat revive broadcast dispatched successfully.", ephemeral=True)
         except Exception:
@@ -224,7 +221,7 @@ class Revive(commands.Cog):
     @commands.command(name="revive", aliases=["chatrevive", "wake"])
     async def prefix_revive(self, ctx: commands.Context, *, topic: str = None):
         """Broadcast chat revive: .revive [optional topic]"""
-        if not is_revive_authorized(ctx.author):
+        if not await allowed(self.bot,ctx.author,"revive"):
             try:
                 await ctx.message.delete()
             except Exception:
@@ -252,8 +249,8 @@ class Revive(commands.Cog):
         except Exception:
             pass
 
-        role = await get_or_create_revive_role(ctx.guild)
-        role_mention = role.mention if role else "@here"
+        role = await get_or_create_revive_role(self.bot,ctx.guild)
+        role_mention = role.mention if role else "Chat revive"
 
         await self.save_revive_timestamp(ctx.guild.id, ctx.author.id)
 
@@ -263,9 +260,10 @@ class Revive(commands.Cog):
             content=f"📢 {role_mention}",
             embed=embed,
             view=self.active_view,
-            allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False)
+            allowed_mentions=discord.AllowedMentions(roles=[role] if role else False, users=False, everyone=False)
         )
 
 
 async def setup(bot):
     await bot.add_cog(Revive(bot))
+

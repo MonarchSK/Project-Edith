@@ -24,6 +24,19 @@ class GuildSettings:
         )
         await self.db.commit()
 
+    async def set_many(self,guild_id,values):
+        # A single multi-row statement keeps the profile update atomic.
+        if not values:
+            return
+        params=[]
+        for key,value in values.items():
+            params.extend((guild_id,key,json.dumps(value,allow_nan=False)))
+        placeholders=",".join("(?,?,?)" for _ in values)
+        await self.db.execute(f"""INSERT INTO guild_settings(guild_id,setting_key,setting_value)
+            VALUES {placeholders} ON CONFLICT(guild_id,setting_key)
+            DO UPDATE SET setting_value=excluded.setting_value""",params)
+        await self.db.commit()
+
     async def delete(self, guild_id: int, key: str):
         await self.db.execute(
             "DELETE FROM guild_settings WHERE guild_id=? AND setting_key=?", (guild_id, key)

@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import imageio_ffmpeg
 import config
 from core.routing import configured_channel, is_command_message
+from core.security import safe_self_role,unique_named_role,allowed
 
 MAX_LEVEL = 50
 MSG_COOLDOWN_SECONDS = 60
@@ -260,7 +261,9 @@ class Leveling(commands.Cog):
 
         for milestone_lvl, (role_name, role_color) in sorted(MILESTONE_ROLES.items()):
             if current_level >= milestone_lvl:
-                role = discord.utils.get(guild.roles, name=role_name)
+                role = unique_named_role(guild,role_name)
+                if not role and any(r.name.casefold()==role_name.casefold() for r in guild.roles):
+                    continue
                 if not role:
                     try:
                         role = await guild.create_role(
@@ -271,7 +274,7 @@ class Leveling(commands.Cog):
                     except discord.Forbidden:
                         continue
 
-                if role not in member.roles:
+                if safe_self_role(role,guild) and role not in member.roles:
                     try:
                         await member.add_roles(role, reason=f"Level {milestone_lvl} milestone reached")
                         awarded_role_names.append(role.name)
@@ -375,8 +378,8 @@ class Leveling(commands.Cog):
                 ping_content = f"📢 Attention {user.mention}!"
                 alert_role_name = getattr(config, "LEVEL_UP_PING_ROLE_NAME", None)
                 if alert_role_name:
-                    alert_role = discord.utils.get(user.guild.roles, name=alert_role_name)
-                    if alert_role:
+                    alert_role = unique_named_role(user.guild,alert_role_name)
+                    if safe_self_role(alert_role,user.guild):
                         ping_content += f" | {alert_role.mention}"
 
                 try:
@@ -511,7 +514,7 @@ class Leveling(commands.Cog):
         if await is_command_message(self.bot, message):
             return
 
-        if not is_mod_exempt(message.author) and has_emoji_spam(message.content):
+        if not await allowed(self.bot,message.author,"warn") and has_emoji_spam(message.content):
             return
 
         now = time.time()

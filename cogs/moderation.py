@@ -9,6 +9,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Union
 import config
 from core.routing import configured_channel, private_log_channel
+from core.security import allowed, can_target
 
 MAX_PURGE_LIMIT = 100
 CONFIRMATION_DELETE_DELAY = 5
@@ -64,17 +65,6 @@ def find_repeated_emoji(content: str, threshold: int = EMOJI_SPAM_THRESHOLD) -> 
     return None
 
 
-def is_mod_authorized(member: discord.Member) -> bool:
-    if not isinstance(member, discord.Member):
-        return False
-    if member.guild_permissions.administrator or member.guild_permissions.ban_members or member.guild_permissions.moderate_members:
-        return True
-
-    director_role = getattr(config, "DIRECTOR_ROLE_NAME", "Director").lower()
-    allowed_roles = {director_role, "authority", "admin", "administrator", "moderator", "mod", "head mod"}
-    return any(r.name.lower() in allowed_roles for r in member.roles)
-
-
 def parse_time_duration(time_str: str) -> int:
     time_str = time_str.strip()
     if not time_str:
@@ -108,9 +98,16 @@ class Moderation(commands.Cog):
                 timestamp TEXT DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        await self.bot.db.execute("""CREATE TABLE IF NOT EXISTS moderation_cases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
+            actor_id INTEGER NOT NULL, target_id INTEGER, action TEXT NOT NULL,
+            reason TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+        await self.bot.db.execute("CREATE INDEX IF NOT EXISTS idx_mod_cases_guild ON moderation_cases(guild_id,id)")
         await self.bot.db.commit()
 
-    async def log_mod_action(self, embed: discord.Embed, guild: discord.Guild = None):
+    async def log_mod_action(self, embed: discord.Embed, guild: discord.Guild, actor_id:int, action:str, target_id=None, reason=""):
+        await self.bot.db.execute("INSERT INTO moderation_cases(guild_id,actor_id,target_id,action,reason) VALUES(?,?,?,?,?)",(guild.id,actor_id,target_id,action,str(reason)[:1000]))
+        await self.bot.db.commit()
         try:
             channel = None
             if guild:
@@ -125,100 +122,12 @@ class Moderation(commands.Cog):
                            or await configured_channel(self.bot,guild,"ticket_logs") or channel)
 
             if channel and isinstance(channel, discord.TextChannel):
-                await channel.send(embed=embed)
+                await channel.send(embed=embed,allowed_mentions=discord.AllowedMentions.none())
         except Exception as e:
             print(f"[MOD LOG ERROR] Could not dispatch mod log: {e}")
 
-    def can_moderate(self, actor: discord.Member, target: discord.Member) -> tuple[bool, str]:
-        if target.id == actor.id:
-            return False, "You cannot execute moderation actions on yourself."
-
-        guild = actor.guild
-        if target.id == guild.owner_id:
-            return False, "You cannot moderate the Server Owner."
-
-        if actor.id != guild.owner_id and target.top_role >= actor.top_role:
-            return False, f"Hierarchy error: {target.mention} has an equal or higher role than you."
-
-        if target.top_role >= guild.me.top_role:
-            return False, f"Hierarchy error: {target.mention}'s role is higher than or equal to Edith's role. Drag Edith's role higher in Server Settings."
-
-        return True, "OK"
-
-    # --- Auto-Moderation: 4 Same Emojis Not Allowed ---
-
-    @commands.Cog.listener()
-    async def on_message(self, message: discord.Message):
-        if message.author.bot or not message.guild:
-            return
-
-        if is_mod_authorized(message.author):
-            return
-
-        spammed_emoji = find_repeated_emoji(message.content, EMOJI_SPAM_THRESHOLD)
-        if not spammed_emoji:
-            return
-
-        try:
-            await message.delete()
-        except Exception:
-            pass
-
-        reason = f"Spamming (4+ same emojis not allowed: {spammed_emoji})"
-
-        await self.init_db()
-        await self.bot.db.execute("""
-            INSERT INTO warnings (guild_id, user_id, moderator_id, reason, timestamp)
-            VALUES (?, ?, ?, ?, ?)
-        """, (message.guild.id, message.author.id, self.bot.user.id, reason, datetime.now(timezone.utc).isoformat()))
-        await self.bot.db.commit()
-
-        backup_cog = self.bot.get_cog("DiscordMemoryBackup")
-        if backup_cog and hasattr(backup_cog, "mark_dirty"):
-            backup_cog.mark_dirty(reason="Auto-Mod Emoji Spam Warning")
-
-        async with self.bot.db.execute(
-            "SELECT COUNT(*) FROM warnings WHERE guild_id = ? AND user_id = ?",
-            (message.guild.id, message.author.id)
-        ) as cur:
-            warn_count = (await cur.fetchone())[0]
-
-        try:
-            await message.author.send(
-                f"⚠️ **Warning Issued in {message.guild.name}**\n"
-                f"• **Reason:** Sending 4 of the same emoji is not allowed ({spammed_emoji}).\n"
-                f"• **Total Warnings:** `{warn_count}`"
-            )
-        except Exception:
-            pass
-
-        embed = discord.Embed(
-            title="🚨 Spamming Not Allowed",
-            description=(
-                f"{message.author.mention}, sending **{EMOJI_SPAM_THRESHOLD} or more of the same emoji** ({spammed_emoji}) is not allowed!\n\n"
-                f"• **Action:** Message deleted & Warning issued\n"
-                f"• **Total Warnings:** `{warn_count}`\n\n"
-                f"⏳ *This notice will disappear in 8 seconds.*"
-            ),
-            color=discord.Color.gold(),
-            timestamp=datetime.now(timezone.utc)
-        )
-        embed.set_thumbnail(url=message.author.display_avatar.url)
-        embed.set_footer(text="Project-Edith • Auto-Moderation Shield")
-
-        await message.channel.send(embed=embed, delete_after=8)
-
-        log_embed = discord.Embed(
-            title="⚠️ Auto-Mod Infraction Issued",
-            description=(
-                f"{message.author.mention} (`{message.author.id}`) was automatically warned in {message.channel.mention}.\n\n"
-                f"• **Reason:** {reason}\n"
-                f"• **Total Warnings:** `{warn_count}`"
-            ),
-            color=discord.Color.gold(),
-            timestamp=datetime.now(timezone.utc)
-        )
-        await self.log_mod_action(log_embed, message.guild)
+    def can_moderate(self,actor,target):
+        return can_target(actor,target)
 
     async def execute_purge(self, channel: discord.TextChannel, amount: int, target_member: discord.Member = None) -> int:
         deleted_count = 0
@@ -233,30 +142,16 @@ class Moderation(commands.Cog):
             deleted_count += 1
             return True
 
-        try:
-            deleted_messages = await channel.purge(limit=scan_limit, check=check_filter, bulk=True)
-            return len(deleted_messages)
-        except discord.HTTPException:
-            count = 0
-            async for msg in channel.history(limit=scan_limit):
-                if count >= amount:
-                    break
-                if not target_member or msg.author.id == target_member.id:
-                    try:
-                        await msg.delete()
-                        count += 1
-                        await asyncio.sleep(0.3)
-                    except Exception:
-                        pass
-            return count
+        deleted_messages = await channel.purge(limit=scan_limit, check=check_filter, bulk=True)
+        return len(deleted_messages)
 
     # --- Purge / Clear ---
 
     @commands.command(name="purge", aliases=["clear", "clean"])
     async def prefix_purge(self, ctx: commands.Context, amount: int, member: discord.Member = None):
         """Purge messages: .purge 20 [@user]"""
-        if not is_mod_authorized(ctx.author):
-            await ctx.send("⛔ **Access Denied:** Missing moderation authority.", delete_after=4)
+        if not await allowed(self.bot,ctx.author,"purge",ctx.channel):
+            await ctx.send("Access denied for this action.",delete_after=5)
             return
 
         if not (1 <= amount <= MAX_PURGE_LIMIT):
@@ -268,13 +163,21 @@ class Moderation(commands.Cog):
         except Exception:
             pass
 
-        count = await self.execute_purge(ctx.channel, amount, member)
+        if member and member.id != ctx.author.id and not can_target(ctx.author,member)[0]:
+            await ctx.send("Target is protected.",delete_after=5)
+            return
+        try:
+            count = await self.execute_purge(ctx.channel, amount, member)
+        except discord.HTTPException:
+            await ctx.send("Purge was interrupted; some messages may have been deleted.",delete_after=5)
+            return
         embed = discord.Embed(
             title="⚡ Messages Purged",
             description=f"Purged **{count}** messages from {ctx.channel.mention}." + (f" (Author: {member.mention})" if member else "") + f"\n\n⏳ *Self-destructing in {CONFIRMATION_DELETE_DELAY}s.*",
             color=discord.Color.teal(),
             timestamp=datetime.now(timezone.utc)
         )
+        await self.log_mod_action(embed,ctx.guild,ctx.author.id,"purge",member.id if member else None,f"Deleted {count} messages")
         msg = await ctx.send(embed=embed)
         await asyncio.sleep(CONFIRMATION_DELETE_DELAY)
         try:
@@ -284,20 +187,30 @@ class Moderation(commands.Cog):
 
     @app_commands.command(name="purge", description="Bulk delete messages with optional member filtering.")
     @app_commands.describe(amount="Number of messages to delete (1-100)", member="Filter deletions to a specific member")
-    @app_commands.checks.has_permissions(manage_messages=True)
     async def slash_purge(self, interaction: discord.Interaction, amount: int, member: discord.Member = None):
+        if not await allowed(self.bot,interaction.user,"purge",interaction.channel):
+            await interaction.response.send_message("Access denied for this action.",ephemeral=True)
+            return
         if not (1 <= amount <= MAX_PURGE_LIMIT):
             await interaction.response.send_message(f"❌ Enter an amount between `1` and `{MAX_PURGE_LIMIT}`.", ephemeral=True)
             return
 
         await interaction.response.defer(ephemeral=True)
-        count = await self.execute_purge(interaction.channel, amount, member)
+        if member and member.id!=interaction.user.id and not can_target(interaction.user,member)[0]:
+            await interaction.followup.send("Target is protected.",ephemeral=True)
+            return
+        try:
+            count = await self.execute_purge(interaction.channel, amount, member)
+        except discord.HTTPException:
+            await interaction.followup.send("Purge was interrupted; some messages may have been deleted.",ephemeral=True)
+            return
         embed = discord.Embed(
             title="⚡ Messages Purged",
             description=f"Purged **{count}** messages from {interaction.channel.mention}." + (f" (Author: {member.mention})" if member else ""),
             color=discord.Color.teal(),
             timestamp=datetime.now(timezone.utc)
         )
+        await self.log_mod_action(embed,interaction.guild,interaction.user.id,"purge",member.id if member else None,f"Deleted {count} messages")
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     # --- Warnings Engine ---
@@ -305,8 +218,8 @@ class Moderation(commands.Cog):
     @commands.command(name="warn")
     async def prefix_warn(self, ctx: commands.Context, member: discord.Member, *, reason: str = "No reason provided"):
         """Issue a warning: .warn @member breaking chat rules"""
-        if not is_mod_authorized(ctx.author):
-            await ctx.send("⛔ **Access Denied:** Only staff and authority roles can issue warnings.", delete_after=5)
+        if not await allowed(self.bot,ctx.author,"warn"):
+            await ctx.send("Access denied for this action.",delete_after=5)
             return
 
         can_act, err_msg = self.can_moderate(ctx.author, member)
@@ -343,12 +256,14 @@ class Moderation(commands.Cog):
             timestamp=datetime.now(timezone.utc)
         )
         await ctx.send(embed=embed)
-        await self.log_mod_action(embed, ctx.guild)
+        await self.log_mod_action(embed,ctx.guild,ctx.author.id,"warn",member.id,reason)
 
     @app_commands.command(name="warn", description="Issue an official warning to a server member.")
     @app_commands.describe(member="Member to warn", reason="Reason for infraction")
-    @app_commands.checks.has_permissions(moderate_members=True)
     async def slash_warn(self, interaction: discord.Interaction, member: discord.Member, reason: str = "No reason provided"):
+        if not await allowed(self.bot,interaction.user,"warn"):
+            await interaction.response.send_message("Access denied for this action.",ephemeral=True)
+            return
         can_act, err_msg = self.can_moderate(interaction.user, member)
         if not can_act:
             await interaction.response.send_message(f"❌ {err_msg}", ephemeral=True)
@@ -383,12 +298,17 @@ class Moderation(commands.Cog):
             timestamp=datetime.now(timezone.utc)
         )
         await interaction.response.send_message(embed=embed)
-        await self.log_mod_action(embed, interaction.guild)
+        await self.log_mod_action(embed,interaction.guild,interaction.user.id,"warn",member.id,reason)
 
     @commands.command(name="warnings", aliases=["warns"])
     async def prefix_warnings(self, ctx: commands.Context, member: discord.Member = None):
         """View infractions: .warnings [@member]"""
+        if not ctx.guild:
+            return
         target = member or ctx.author
+        if target.guild.id!=ctx.author.guild.id or (target.id!=ctx.author.id and not await allowed(self.bot,ctx.author,"warnings")):
+            await ctx.send("Only staff may inspect another member.",delete_after=5)
+            return
         await self.init_db()
         async with self.bot.db.execute("""
             SELECT id, moderator_id, reason, timestamp FROM warnings
@@ -398,7 +318,10 @@ class Moderation(commands.Cog):
             rows = await cur.fetchall()
 
         if not rows:
-            await ctx.send(f"✅ {target.mention} has a spotless record (0 warnings).")
+            try:
+                await ctx.author.send(f"{target.display_name} has no warnings.")
+            except discord.HTTPException:
+                await ctx.send("Enable DMs or use /warnings.",delete_after=5)
             return
 
         embed = discord.Embed(
@@ -418,12 +341,20 @@ class Moderation(commands.Cog):
             entries.append(f"• **ID #{wid}** | Mod: <@{mod_id}> — `{reason}` ({time_display})")
 
         embed.description = f"Total Infractions: **{len(rows)}**\n\n" + "\n".join(entries)
-        await ctx.send(embed=embed)
+        try:
+            await ctx.author.send(embed=embed)
+        except discord.HTTPException:
+            await ctx.send("Enable DMs or use /warnings.",delete_after=5)
 
     @app_commands.command(name="warnings", description="Inspect a member's warning history.")
     @app_commands.describe(member="Member to inspect")
     async def slash_warnings(self, interaction: discord.Interaction, member: discord.Member = None):
+        if not interaction.guild:
+            return await interaction.response.send_message("Server only.",ephemeral=True)
         target = member or interaction.user
+        if target.guild.id!=interaction.user.guild.id or (target.id!=interaction.user.id and not await allowed(self.bot,interaction.user,"warnings")):
+            await interaction.response.send_message("Only staff may inspect another member.",ephemeral=True)
+            return
         await self.init_db()
         async with self.bot.db.execute("""
             SELECT id, moderator_id, reason, timestamp FROM warnings
@@ -453,12 +384,19 @@ class Moderation(commands.Cog):
             entries.append(f"• **ID #{wid}** | Mod: <@{mod_id}> — `{reason}` ({time_display})")
 
         embed.description = f"Total Infractions: **{len(rows)}**\n\n" + "\n".join(entries)
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.send_message(embed=embed,ephemeral=True)
 
     @commands.command(name="clearwarns")
     @commands.has_permissions(administrator=True)
     async def prefix_clearwarns(self, ctx: commands.Context, member: discord.Member):
         """Clear all infractions: .clearwarns @member"""
+        if not await allowed(self.bot,ctx.author,"configure"):
+            await ctx.send("Access denied for this action.",delete_after=5)
+            return
+        can_act,err_msg=self.can_moderate(ctx.author,member)
+        if not can_act:
+            await ctx.send(err_msg,delete_after=5)
+            return
         await self.init_db()
         await self.bot.db.execute("DELETE FROM warnings WHERE guild_id = ? AND user_id = ?", (ctx.guild.id, member.id))
         await self.bot.db.commit()
@@ -474,11 +412,18 @@ class Moderation(commands.Cog):
             timestamp=datetime.now(timezone.utc)
         )
         await ctx.send(embed=embed)
-        await self.log_mod_action(embed, ctx.guild)
+        await self.log_mod_action(embed,ctx.guild,ctx.author.id,"clearwarns",member.id,"Cleared warnings")
 
     @app_commands.command(name="clearwarns", description="Clear all recorded warnings for a member.")
     @app_commands.checks.has_permissions(administrator=True)
     async def slash_clearwarns(self, interaction: discord.Interaction, member: discord.Member):
+        if not await allowed(self.bot,interaction.user,"configure"):
+            await interaction.response.send_message("Access denied for this action.",ephemeral=True)
+            return
+        can_act,err_msg=self.can_moderate(interaction.user,member)
+        if not can_act:
+            await interaction.response.send_message(err_msg,ephemeral=True)
+            return
         await self.init_db()
         await self.bot.db.execute("DELETE FROM warnings WHERE guild_id = ? AND user_id = ?", (interaction.guild_id, member.id))
         await self.bot.db.commit()
@@ -494,15 +439,15 @@ class Moderation(commands.Cog):
             timestamp=datetime.now(timezone.utc)
         )
         await interaction.response.send_message(embed=embed)
-        await self.log_mod_action(embed, interaction.guild)
+        await self.log_mod_action(embed,interaction.guild,interaction.user.id,"clearwarns",member.id,"Cleared warnings")
 
     # --- Timeout / Mute ---
 
     @commands.command(name="mute", aliases=["timeout"])
     async def prefix_mute(self, ctx: commands.Context, member: discord.Member, duration: str = "10m", *, reason: str = "Rule violation"):
         """Timeout member: .mute @user 30m [reason]"""
-        if not is_mod_authorized(ctx.author):
-            await ctx.send("⛔ **Access Denied:** Missing moderation authority.", delete_after=5)
+        if not await allowed(self.bot,ctx.author,"timeout"):
+            await ctx.send("Access denied for this action.",delete_after=5)
             return
 
         can_act, err_msg = self.can_moderate(ctx.author, member)
@@ -531,15 +476,17 @@ class Moderation(commands.Cog):
                 timestamp=datetime.now(timezone.utc)
             )
             await ctx.send(embed=embed)
-            await self.log_mod_action(embed, ctx.guild)
+            await self.log_mod_action(embed,ctx.guild,ctx.author.id,"mute",member.id,reason)
         except discord.Forbidden:
             await ctx.send("❌ Discord rejected timeout. Verify Edith has the **Moderate Members** permission and her role is above the target.", delete_after=7)
         except Exception as e:
             await ctx.send(f"❌ Failed to mute member: `{e}`", delete_after=6)
 
     @app_commands.command(name="mute", description="Timeout a member for a specified duration (e.g. 10m, 2h, 1d).")
-    @app_commands.checks.has_permissions(moderate_members=True)
     async def slash_mute(self, interaction: discord.Interaction, member: discord.Member, duration: str = "10m", reason: str = "Rule violation"):
+        if not await allowed(self.bot,interaction.user,"timeout"):
+            await interaction.response.send_message("Access denied for this action.",ephemeral=True)
+            return
         can_act, err_msg = self.can_moderate(interaction.user, member)
         if not can_act:
             await interaction.response.send_message(f"❌ {err_msg}", ephemeral=True)
@@ -560,15 +507,19 @@ class Moderation(commands.Cog):
                 timestamp=datetime.now(timezone.utc)
             )
             await interaction.response.send_message(embed=embed)
-            await self.log_mod_action(embed, interaction.guild)
+            await self.log_mod_action(embed,interaction.guild,interaction.user.id,"mute",member.id,reason)
         except Exception as e:
             await interaction.response.send_message(f"❌ Failed to mute member: `{e}`", ephemeral=True)
 
     @commands.command(name="unmute", aliases=["untimeout"])
     async def prefix_unmute(self, ctx: commands.Context, member: discord.Member, *, reason: str = "Timeout lifted early"):
         """Lift timeout: .unmute @user"""
-        if not is_mod_authorized(ctx.author):
-            await ctx.send("⛔ **Access Denied.**", delete_after=4)
+        if not await allowed(self.bot,ctx.author,"timeout"):
+            await ctx.send("Access denied for this action.",delete_after=5)
+            return
+        can_act,err_msg=self.can_moderate(ctx.author,member)
+        if not can_act:
+            await ctx.send(err_msg,delete_after=5)
             return
 
         try:
@@ -580,13 +531,19 @@ class Moderation(commands.Cog):
                 timestamp=datetime.now(timezone.utc)
             )
             await ctx.send(embed=embed)
-            await self.log_mod_action(embed, ctx.guild)
+            await self.log_mod_action(embed,ctx.guild,ctx.author.id,"unmute",member.id,reason)
         except Exception as e:
             await ctx.send(f"❌ Failed to lift timeout: `{e}`", delete_after=5)
 
     @app_commands.command(name="unmute", description="Remove an active timeout from a member.")
-    @app_commands.checks.has_permissions(moderate_members=True)
     async def slash_unmute(self, interaction: discord.Interaction, member: discord.Member, reason: str = "Timeout lifted early"):
+        if not await allowed(self.bot,interaction.user,"timeout"):
+            await interaction.response.send_message("Access denied for this action.",ephemeral=True)
+            return
+        can_act,err_msg=self.can_moderate(interaction.user,member)
+        if not can_act:
+            await interaction.response.send_message(err_msg,ephemeral=True)
+            return
         try:
             await member.timeout(None, reason=f"Lifted by {interaction.user.name}: {reason}")
             embed = discord.Embed(
@@ -596,7 +553,7 @@ class Moderation(commands.Cog):
                 timestamp=datetime.now(timezone.utc)
             )
             await interaction.response.send_message(embed=embed)
-            await self.log_mod_action(embed, interaction.guild)
+            await self.log_mod_action(embed,interaction.guild,interaction.user.id,"unmute",member.id,reason)
         except Exception as e:
             await interaction.response.send_message(f"❌ Failed to lift timeout: `{e}`", ephemeral=True)
 
@@ -605,8 +562,8 @@ class Moderation(commands.Cog):
     @commands.command(name="kick")
     async def prefix_kick(self, ctx: commands.Context, member: discord.Member, *, reason: str = "Violating server directives"):
         """Kick member: .kick @user [reason]"""
-        if not is_mod_authorized(ctx.author):
-            await ctx.send("⛔ **Access Denied.**", delete_after=4)
+        if not await allowed(self.bot,ctx.author,"kick"):
+            await ctx.send("Access denied for this action.",delete_after=5)
             return
 
         can_act, err_msg = self.can_moderate(ctx.author, member)
@@ -628,13 +585,15 @@ class Moderation(commands.Cog):
                 timestamp=datetime.now(timezone.utc)
             )
             await ctx.send(embed=embed)
-            await self.log_mod_action(embed, ctx.guild)
+            await self.log_mod_action(embed,ctx.guild,ctx.author.id,"kick",member.id,reason)
         except discord.Forbidden:
             await ctx.send("❌ Discord rejected kick. Ensure Edith's role is positioned higher than the member.", delete_after=6)
 
     @app_commands.command(name="kick", description="Kick a member from the server.")
-    @app_commands.checks.has_permissions(kick_members=True)
     async def slash_kick(self, interaction: discord.Interaction, member: discord.Member, reason: str = "Violating server directives"):
+        if not await allowed(self.bot,interaction.user,"kick"):
+            await interaction.response.send_message("Access denied for this action.",ephemeral=True)
+            return
         can_act, err_msg = self.can_moderate(interaction.user, member)
         if not can_act:
             await interaction.response.send_message(f"❌ {err_msg}", ephemeral=True)
@@ -649,17 +608,28 @@ class Moderation(commands.Cog):
                 timestamp=datetime.now(timezone.utc)
             )
             await interaction.response.send_message(embed=embed)
-            await self.log_mod_action(embed, interaction.guild)
+            await self.log_mod_action(embed,interaction.guild,interaction.user.id,"kick",member.id,reason)
         except Exception as e:
             await interaction.response.send_message(f"❌ Failed to kick: `{e}`", ephemeral=True)
 
     @commands.command(name="ban")
     async def prefix_ban(self, ctx: commands.Context, target: Union[discord.Member, discord.User], *, reason: str = "Severe infraction"):
         """Ban member or user ID: .ban @user [reason]"""
-        if not is_mod_authorized(ctx.author):
-            await ctx.send("⛔ **Access Denied.**", delete_after=4)
+        if not await allowed(self.bot,ctx.author,"ban"):
+            await ctx.send("Access denied for this action.",delete_after=5)
             return
 
+        if not isinstance(target,discord.Member):
+            try:
+                target=await ctx.guild.fetch_member(target.id)
+            except discord.NotFound:
+                # Only administrators may ban users who are not confirmed members.
+                if not ctx.author.guild_permissions.administrator or target.id==ctx.guild.owner_id:
+                    await ctx.send("Only administrators may ban a non-member.",delete_after=5)
+                    return
+            except discord.HTTPException:
+                await ctx.send("Could not verify target membership.",delete_after=5)
+                return
         if isinstance(target, discord.Member):
             can_act, err_msg = self.can_moderate(ctx.author, target)
             if not can_act:
@@ -680,15 +650,17 @@ class Moderation(commands.Cog):
                 timestamp=datetime.now(timezone.utc)
             )
             await ctx.send(embed=embed)
-            await self.log_mod_action(embed, ctx.guild)
+            await self.log_mod_action(embed,ctx.guild,ctx.author.id,"ban",target.id,reason)
         except discord.Forbidden:
             await ctx.send("❌ Discord rejected ban. Ensure Edith has the **Ban Members** permission and her role is above the target.", delete_after=7)
         except Exception as e:
             await ctx.send(f"❌ Failed to ban: `{e}`", delete_after=5)
 
     @app_commands.command(name="ban", description="Ban a member from the server.")
-    @app_commands.checks.has_permissions(ban_members=True)
     async def slash_ban(self, interaction: discord.Interaction, member: discord.Member, reason: str = "Severe infraction"):
+        if not await allowed(self.bot,interaction.user,"ban"):
+            await interaction.response.send_message("Access denied for this action.",ephemeral=True)
+            return
         can_act, err_msg = self.can_moderate(interaction.user, member)
         if not can_act:
             await interaction.response.send_message(f"❌ {err_msg}", ephemeral=True)
@@ -703,15 +675,15 @@ class Moderation(commands.Cog):
                 timestamp=datetime.now(timezone.utc)
             )
             await interaction.response.send_message(embed=embed)
-            await self.log_mod_action(embed, interaction.guild)
+            await self.log_mod_action(embed,interaction.guild,interaction.user.id,"ban",member.id,reason)
         except Exception as e:
             await interaction.response.send_message(f"❌ Failed to ban: `{e}`", ephemeral=True)
 
     @commands.command(name="unban")
     async def prefix_unban(self, ctx: commands.Context, user_id: int, *, reason: str = "Pardon / Appeal accepted"):
         """Unban a user by ID: .unban 1234567890 [reason]"""
-        if not is_mod_authorized(ctx.author):
-            await ctx.send("⛔ **Access Denied.**", delete_after=4)
+        if not await allowed(self.bot,ctx.author,"ban"):
+            await ctx.send("Access denied for this action.",delete_after=5)
             return
 
         try:
@@ -724,15 +696,17 @@ class Moderation(commands.Cog):
                 timestamp=datetime.now(timezone.utc)
             )
             await ctx.send(embed=embed)
-            await self.log_mod_action(embed, ctx.guild)
+            await self.log_mod_action(embed,ctx.guild,ctx.author.id,"unban",user.id,reason)
         except discord.NotFound:
             await ctx.send(f"❌ User ID `{user_id}` is not currently banned.", delete_after=5)
         except Exception as e:
             await ctx.send(f"❌ Failed to unban: `{e}`", delete_after=5)
 
     @app_commands.command(name="unban", description="Unban a user by their Discord User ID.")
-    @app_commands.checks.has_permissions(ban_members=True)
     async def slash_unban(self, interaction: discord.Interaction, user_id: str, reason: str = "Pardon / Appeal accepted"):
+        if not await allowed(self.bot,interaction.user,"ban"):
+            await interaction.response.send_message("Access denied for this action.",ephemeral=True)
+            return
         try:
             uid = int(user_id.strip())
             user = await self.bot.fetch_user(uid)
@@ -744,7 +718,7 @@ class Moderation(commands.Cog):
                 timestamp=datetime.now(timezone.utc)
             )
             await interaction.response.send_message(embed=embed)
-            await self.log_mod_action(embed, interaction.guild)
+            await self.log_mod_action(embed,interaction.guild,interaction.user.id,"unban",uid,reason)
         except Exception as e:
             await interaction.response.send_message(f"❌ Failed to unban: `{e}`", ephemeral=True)
 

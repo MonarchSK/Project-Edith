@@ -1,6 +1,6 @@
 # Project EDITH — 2.0 development
 
-Phase 2 adds guild-isolated activity data, per-server settings and routing. **Keep this branch in private testing until Phase 3 permission and security hardening is complete.**
+Phase 3 builds on guild-isolated activity, settings and routing with a staff access policy, additional AutoMod, safe role assignments, and ticket archiving. **Validate this branch privately before public deployment.**
 
 ## Local setup
 
@@ -41,6 +41,34 @@ A valid existing local database is never overwritten automatically. With missing
 
 The shared SQLite database contains multiple servers' private data, including archive tables. Never configure an ordinary community server as its backup destination. New Discord backup uploads require BOTH `BACKUP_CHANNEL_ID` and `OPERATOR_BACKUP_GUILD_ID` to point to a dedicated, operator-controlled, private vault; the default role must not be able to view the channel. All members/roles that can read the vault, including its administrators, must be trusted operators. If unset, shared uploads are disabled; use persistent local storage plus operator-managed backups. The older configured backup channel can still be used for initial recovery. Only the bot owner can manually run the global backup or global sync commands. A server admin cannot change operator vault configuration.
 
+## Phase 3 — staff policy and security
+
+For the existing community layout, an administrator runs `/securitysetup` after deploying to a test instance. This maps unique existing role names and channels to guild-local IDs; it never creates, removes, renames, or edits them. Role names: Director/Admin (tier 5), Authority (4), Head Moderator (3), Moderator (2), Trial Mod (1). The profile resolves the existing Chat Revive role and Bump Pings role, plus matching existing channels (decorative emoji are ignored). Ambiguous/missing staff roles abort setup. Missing/ambiguous channels are skipped; review with `/serverconfig`. The supplied server audit is not committed to source control.
+
+| Feature | Minimum tier |
+| --- | --- |
+| Warn, inspect others' warnings, purge, claim general support tickets | Trial Mod |
+| Timeout/lift timeout, manage tickets | Moderator |
+| Kick, chat revival | Head Moderator |
+| Ban/unban, announcement studio, staff private VC override | Authority |
+| Configuration and warning removal | Actual Discord administrator |
+
+Role IDs restrict bot commands; native Discord permissions and target hierarchy also apply. Discord administrators retain administrative access. Other servers without a configured staff policy use native permissions. Use `/securityrole role tier` to configure local roles (0 removes a mapping), and `/securitypingrole kind role` for bump/revive. Assignable cosmetic and notification roles must be below EDITH and pass permission/overwrite checks. If Bump Pings grants Mention Everyone or Create Invite, opt-in is blocked until an administrator removes those powers; preserve the intended bump-channel access. Existing role assignments are not removed automatically.
+
+Use `/automod` to inspect or configure these options:
+
+* `mode monitor` (default after security setup): logs detections privately without punishment.
+* `mode enforce`: removes detected messages and records rate-limited warnings.
+* `mode off`: disables additional message filtering.
+* `raid on/off`: flags unusual join bursts for review; never mass-bans.
+* `invites on/off`, `links on/off`, `term_add`, `term_remove`, `exempt_role`, `exempt_channel`, `unexempt_role`, `unexempt_channel`.
+
+Native Discord AutoMod rules remain untouched. Message filtering is off for newly joined, unconfigured servers. Review the private log destination and its actual role/member access before enabling, and tune exemptions in monitor mode. No automatic bans or kicks are performed.
+
+`/serveraudit` exports the read-only server configuration privately to the requesting administrator. Ticket closure relies on the tracked guild/channel record, requires a separate private archive destination and a successful transcript upload before deleting the ticket. Tickets exceeding 1,000 messages require manual archiving before deletion; the bot will not silently truncate. Existing ticket records are preserved.
+
+Music functionality and installed music bots are unchanged. Phase 3 has not changed the live server or Discord permissions. Existing XP, birthdays and other records continue to use the Phase 2 migration safeguards.
+
 ## Remaining work
 
-Phase 3 will harden existing role assignment, moderation, tickets and other permissions. The dashboard, advanced AutoMod, giveaway system, AI assistant and UI redesign are still planned. Existing commands are retained; some operator-only capabilities have intentionally stricter access. Live Discord permissions, migration on production data, scalability and command behavior must be validated with a private test bot before public deployment.
+The giveaway system, dashboard, AI assistant and UI redesign remain planned. Test live Discord permissions, command interactions, production migration, log audience, and scalability with a separate private test bot before public deployment.

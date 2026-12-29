@@ -5,6 +5,7 @@ from discord.ext import commands
 from datetime import datetime, timezone
 import config
 from core.routing import configured_channel
+from core.security import safe_self_role,unique_named_role,allowed
 
 
 def is_welcome_authorized(member: discord.Member) -> bool:
@@ -157,8 +158,8 @@ class Welcome(commands.Cog):
         # 1. Auto-assign default member role if configured
         role_name = getattr(config, "MEMBER_ROLE_NAME", None)
         if role_name:
-            role = discord.utils.get(guild.roles, name=role_name)
-            if role:
+            role = unique_named_role(guild,role_name)
+            if safe_self_role(role,guild):
                 try:
                     await member.add_roles(role, reason="Auto-role assigned on join")
                 except discord.Forbidden:
@@ -191,7 +192,7 @@ class Welcome(commands.Cog):
     @app_commands.command(name="welcome", description="Post the official long-form server welcome guide into a designated channel.")
     @app_commands.describe(channel="Channel where the welcome message should be published")
     async def slash_welcome(self, interaction: discord.Interaction, channel: discord.TextChannel = None):
-        if not is_welcome_authorized(interaction.user):
+        if not await allowed(self.bot,interaction.user,"broadcast"):
             embed = discord.Embed(
                 title="⛔ Authority Clearance Required",
                 description="This protocol is restricted to **Administrators**, **Directors**, and **Authority Staff**.",
@@ -215,7 +216,7 @@ class Welcome(commands.Cog):
     @commands.command(name="welcome", aliases=["postwelcome", "welcomepanel"])
     async def prefix_welcome(self, ctx: commands.Context, channel: discord.TextChannel = None):
         """Deploy the welcome guide: .welcome [#channel]"""
-        if not is_welcome_authorized(ctx.author):
+        if not await allowed(self.bot,ctx.author,"broadcast"):
             try:
                 await ctx.message.delete()
             except Exception:
