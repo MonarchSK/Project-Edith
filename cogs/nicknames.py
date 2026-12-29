@@ -143,7 +143,7 @@ class NicknamePanelView(discord.ui.View):
                     f"• **Required:** `Level {REQUIRED_NICKNAME_LEVEL}`\n"
                     f"• **Your Current Level:** `Level {current_level}`\n"
                     f"• **Progress:** `{int(min(current_level / REQUIRED_NICKNAME_LEVEL, 1.0) * 100)}%` complete\n\n"
-                    f"Level up by chatting in channels, spending time in voice, or running `.bump`!"
+                    f"Level up by chatting in channels, spending time in voice, or successfully bumping with DISBOARD’s /bump!"
                 ),
                 color=discord.Color.from_rgb(230, 126, 34)
             )

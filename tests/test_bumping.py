@@ -1,0 +1,138 @@
+"""DISBOARD integration tests; no Discord connection or actual bump is performed."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+import discord
+import aiosqlite
+
+from core.database import initialize_database
+from core.bump_rewards import record_verified_bump
+from cogs.bumping import Bumping, disboard_success, interaction_identity, DISBOARD_BOT_ID
+from core.settings import GuildSettings
+
+
+class BumpStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path=Path(self.tmp.name)/"edith.db"
+        initialize_database(self.path)
+
+    def record(self,message=1,member=7,guild=11,timestamp=1000,interaction=None,reward=200):
+        return record_verified_bump(self.path,guild_id=guild,message_id=message,
+            interaction_id=interaction,timestamp=timestamp,channel_id=55,bumper_id=member,
+            display_name="Tester",reward=reward)
+
+    def query(self,sql,args=()):
+        with closing(sqlite3.connect(self.path)) as conn:
+            return conn.execute(sql,args).fetchall()
+
+    def test_real_reward_advances_existing_level_once(self):
+        with closing(sqlite3.connect(self.path)) as conn:
+            conn.execute("INSERT INTO levels(guild_id,user_id,user_name,xp,level,messages_count) VALUES(11,7,'old',50,1,31)")
+            conn.commit()
+        result=self.record(interaction=888)
+        self.assertEqual((result.xp,result.old_level,result.level,result.streak,result.total),(200,1,2,1,1))
+        self.assertIsNone(self.record(interaction=888))
+        self.assertIsNone(self.record(message=2,interaction=888,timestamp=8200))
+        self.assertEqual(self.query("SELECT xp,level,messages_count FROM levels"),[(95,2,31)])
+
+    def test_streak_resets_and_best_persists_per_guild(self):
+        self.assertEqual(self.record(1,7).streak,1)
+        self.assertEqual(self.record(2,7,timestamp=8200).streak,2)
+        self.assertEqual(self.record(3,8,timestamp=15400).streak,1)
+        result=self.record(4,7,timestamp=22600)
+        self.assertEqual((result.streak,result.best,result.total),(1,2,3))
+        self.assertEqual(self.record(5,7,guild=22,timestamp=22600).total,1)
+        initialize_database(self.path)
+        self.assertEqual(self.query("SELECT total,best_streak FROM disboard_bumper_stats WHERE guild_id=11 AND user_id=7"),[(3,2)])
+
+    def test_unknown_bumper_resets_timer_without_reward(self):
+        self.record()
+        result=self.record(message=2,member=0,timestamp=8200)
+        self.assertEqual((result.xp,result.streak),(0,0))
+        self.assertEqual(self.query("SELECT last_bumper_id,last_bump_timestamp FROM bump_status"),[(0,8200)])
+        self.assertEqual(self.query("SELECT count(*) FROM levels"),[(1,)])
+        self.assertEqual(self.record(3,7,timestamp=15400).streak,1)
+
+    def test_legacy_cooldown_and_xp_retained_no_fake_streak(self):
+        with closing(sqlite3.connect(self.path)) as conn:
+            conn.execute("INSERT INTO bump_status VALUES(11,900,7,0,55,0)")
+            conn.execute("INSERT INTO levels(guild_id,user_id,user_name,xp) VALUES(11,7,'old',25)")
+            conn.commit()
+        initialize_database(self.path)
+        self.assertEqual(self.query("SELECT last_bump_timestamp FROM bump_status"),[(900,)])
+        self.assertEqual(self.query("SELECT count(*) FROM disboard_bumper_stats"),[(0,)])
+        self.assertEqual(self.record().streak,1)
+
+    def test_concurrent_duplicate_is_atomic(self):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results=list(pool.map(lambda _:self.record(interaction=123),range(4)))
+        self.assertEqual(sum(r is not None for r in results),1)
+        self.assertEqual(self.query("SELECT count(*) FROM disboard_bump_events"),[(1,)])
+        self.assertEqual(self.query("SELECT total FROM disboard_bumper_stats"),[(1,)])
+
+    def test_max_level_and_booster_reward(self):
+        with closing(sqlite3.connect(self.path)) as conn:
+            conn.execute("INSERT INTO levels(guild_id,user_id,user_name,xp,level) VALUES(11,7,'old',100,50)")
+            conn.commit()
+        self.assertEqual(self.record().xp,0)
+        self.assertEqual(self.record(2,8,timestamp=8200,reward=300).xp,300)
+
+
+class ConfirmationTests(unittest.TestCase):
+    def message(self,desc="Bump done! :thumbsup:",author=DISBOARD_BOT_ID,bot=True,hook=None,metadata=None):
+        return SimpleNamespace(guild=object(),author=SimpleNamespace(id=author,bot=bot),
+            webhook_id=hook,embeds=[discord.Embed(description=desc)],interaction_metadata=metadata,interaction=None)
+
+    def test_only_authentic_positive_confirmation(self):
+        self.assertTrue(disboard_success(self.message()))
+        self.assertTrue(disboard_success(self.message("**Bump done!**",hook=DISBOARD_BOT_ID)))
+        self.assertFalse(disboard_success(self.message("Check it on DISBOARD")))
+        self.assertFalse(disboard_success(self.message("Please wait 30 minutes")))
+        self.assertFalse(disboard_success(self.message(author=2)))
+        self.assertFalse(disboard_success(self.message(bot=False)))
+        self.assertFalse(disboard_success(self.message(hook=2)))
+
+    def test_current_metadata_and_no_guess(self):
+        metadata=SimpleNamespace(id=912,type=discord.InteractionType.application_command,user=SimpleNamespace(id=7))
+        self.assertEqual(interaction_identity(self.message(metadata=metadata)),(912,7))
+        self.assertEqual(interaction_identity(self.message()),(None,None))
+        metadata.type=discord.InteractionType.component
+        self.assertEqual(interaction_identity(self.message(metadata=metadata)),(None,None))
+
+
+class ReminderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reminder_flags_are_persistent_and_failed_sends_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"edith.db"
+            initialize_database(path)
+            record_verified_bump(path,guild_id=11,message_id=1,interaction_id=2,timestamp=1000,
+                channel_id=55,bumper_id=7,display_name="Tester")
+            async with aiosqlite.connect(path) as db:
+                guild=SimpleNamespace(id=11)
+                channel=MagicMock(spec=discord.TextChannel)
+                channel.guild=guild
+                channel.send=AsyncMock()
+                cog=Bumping.__new__(Bumping)
+                import asyncio
+                cog.bump_lock=asyncio.Lock()
+                cog.bot=SimpleNamespace(db=db,guild_settings=GuildSettings(db))
+                with patch("cogs.bumping.configured_channel",new=AsyncMock(return_value=channel)),patch("cogs.bumping.selected_role",new=AsyncMock(return_value=None)):
+                    channel.send.side_effect=discord.HTTPException(SimpleNamespace(status=500,reason="test"),"failed")
+                    await cog.send_due_reminder(guild,7300)
+                    self.assertEqual((await cog.get_bump_status(11))[4],0)
+                    channel.send.side_effect=None
+                    await cog.send_due_reminder(guild,7310)
+                    self.assertEqual((await cog.get_bump_status(11))[4],1)
+                    await cog.send_due_reminder(guild,7400)
+                    self.assertEqual(channel.send.await_count,2)
+                    await cog.send_due_reminder(guild,8200)
+                    self.assertEqual((await cog.get_bump_status(11))[2],1)
+                    await cog.send_due_reminder(guild,8300)
+                    self.assertEqual(channel.send.await_count,3)

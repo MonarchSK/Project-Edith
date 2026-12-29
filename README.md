@@ -69,6 +69,14 @@ Native Discord AutoMod rules remain untouched. Message filtering is off for newl
 
 Music functionality and installed music bots are unchanged. Phase 3 has not changed the live server or Discord permissions. Existing XP, birthdays and other records continue to use the Phase 2 migration safeguards.
 
+## DISBOARD bump rewards
+
+DISBOARD owns the actual `/bump` command. EDITH's `/bumpstatus` (prefix `.bumpstatus` or legacy `.bump`) only displays the estimated timer and your stats. A positive confirmation from the authentic DISBOARD bot is required to award XP; interaction metadata (or legacy slash interaction data) identifies the actual bumper. EDITH never guesses based on the previous chat message. If no bumper can be verified, the cooldown is recorded but no XP is granted.
+
+Each verified bump awards 200 base XP (existing 1.5x server booster multiplier and level cap apply). The current streak counts consecutive confirmed server bumps by the same member; a different or unidentified bumper resets that sequence. Personal best and total verified bumps persist per guild. Existing XP and legacy cooldown rows are retained; verified streaks start from new confirmations because historical attribution cannot be established. Event deduplication, XP, streak and cooldown changes commit in one SQLite transaction.
+
+Use `/serverconfig bump #channel` to choose the existing reminder channel if security setup did not map it. EDITH sends reminders roughly 15 minutes before and when the two-hour window reopens, at one-minute resolution; only the configured Bump Pings role is mentioned. An unconfigured server receives reminders in the last confirmed bump channel, not a random channel. Failed sends are retried. The bot must be online and able to read DISBOARD's public response and send embeds in the reminder channel; it does not reconstruct bumps while offline. On deployment sync global commands so EDITH's old slash `/bump` disappears. Validate a real successful DISBOARD response in a test server before production.
+
 ## Remaining work
 
 The giveaway system, dashboard, AI assistant and UI redesign remain planned. Test live Discord permissions, command interactions, production migration, log audience, and scalability with a separate private test bot before public deployment.

@@ -336,6 +336,10 @@ class Leveling(commands.Cog):
             backup_cog.mark_dirty()
 
         if leveled_up:
+            await self.notify_level_up(user, old_level, current_level, channel)
+
+    async def notify_level_up(self, user, old_level, current_level, channel=None):
+        if current_level > old_level:
             new_roles_awarded = await self._assign_milestone_roles(user, current_level)
 
             target_chan = await configured_channel(self.bot, user.guild, "announcements")

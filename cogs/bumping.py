@@ -1,18 +1,19 @@
 import time
+import re
+import math
 import asyncio
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 from datetime import datetime, timezone
 import config
-from core.routing import is_command_message,configured_channel
+from core.routing import configured_channel
+from core.bump_rewards import BUMP_COOLDOWN_SECONDS, BUMP_REWARD_XP, record_verified_bump
+from cogs.leveling import BOOSTER_XP_MULTIPLIER, is_server_booster
 from core.security import selected_role,safe_self_role,manageable_role
 
-BUMP_COOLDOWN_SECONDS = 7200       # 2 Hours
 BUMP_PRE_REMINDER_SECONDS = 6300   # 1 Hour 45 Minutes (15 min warning)
 DISBOARD_BOT_ID = 302050872383242240
-BUMP_REWARD_XP = 200
-COOLDOWN_DELETE_DELAY = 10
 
 
 class BumpView(discord.ui.View):
@@ -66,6 +67,30 @@ class BumpView(discord.ui.View):
                 await interaction.followup.send("❌ Discord rejected role change. Ensure Edith's role is above Bump Pings.", ephemeral=True)
 
 
+# Confirm only a positive result from the known bot, never a member's text or a cooldown response.
+SUCCESS = re.compile(r"^\s*(?:\*\*|__)?bump done\s*!",re.IGNORECASE)
+
+
+def disboard_success(message):
+    return bool(message.guild and message.author.bot and message.author.id == DISBOARD_BOT_ID
+        and message.webhook_id in (None, DISBOARD_BOT_ID)
+        and any(SUCCESS.match(embed.description or "") or SUCCESS.match(embed.title or "")
+                for embed in message.embeds))
+
+
+def interaction_identity(message):
+    metadata = getattr(message,"interaction_metadata",None)
+    if metadata:
+        if metadata.type != discord.InteractionType.application_command:
+            return None,None
+        return metadata.id,getattr(metadata.user,"id",None)
+    # Older Discord messages may still expose the original command name.
+    legacy = getattr(message,"interaction",None)
+    if legacy and legacy.type == discord.InteractionType.application_command and legacy.name == "bump":
+        return legacy.id,getattr(legacy.user,"id",None)
+    return None,None
+
+
 class Bumping(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -74,278 +99,161 @@ class Bumping(commands.Cog):
 
     async def cog_load(self):
         self.bot.add_view(BumpView())
-        if hasattr(self.bot, "db") and self.bot.db:
-            await self.init_db()
-
-    async def init_db(self):
-        """Ensures the bump_status table and all necessary columns exist."""
-        await self.bot.db.execute("""
-            CREATE TABLE IF NOT EXISTS bump_status (
-                guild_id INTEGER PRIMARY KEY,
-                last_bump_timestamp INTEGER NOT NULL,
-                last_bumper_id INTEGER NOT NULL,
-                reminder_sent INTEGER DEFAULT 0,
-                last_channel_id INTEGER NOT NULL,
-                pre_reminder_sent INTEGER DEFAULT 0
-            )
-        """)
-        async with self.bot.db.execute("PRAGMA table_info(bump_status)") as cur:
-            columns = [row[1] for row in await cur.fetchall()]
-            if "pre_reminder_sent" not in columns:
-                await self.bot.db.execute("ALTER TABLE bump_status ADD COLUMN pre_reminder_sent INTEGER DEFAULT 0")
-        await self.bot.db.commit()
 
     def cog_unload(self):
         self.bump_reminder_loop.cancel()
 
-    async def get_bump_status(self, guild_id: int) -> tuple[int, int, int, int, int]:
-        if not hasattr(self.bot, "db") or not self.bot.db:
-            return 0, 0, 1, 0, 1
+    async def get_bump_status(self, guild_id):
+        async with self.bot.db.execute("""SELECT last_bump_timestamp,last_bumper_id,reminder_sent,
+            last_channel_id,pre_reminder_sent FROM bump_status WHERE guild_id=?""",(guild_id,)) as cur:
+            row=await cur.fetchone()
+        return row or (0,0,1,0,1)
 
-        async with self.bot.db.execute(
-            "SELECT last_bump_timestamp, last_bumper_id, reminder_sent, last_channel_id, pre_reminder_sent FROM bump_status WHERE guild_id = ?",
-            (guild_id,)
-        ) as cur:
-            row = await cur.fetchone()
+    async def member_stats(self,guild_id,user_id):
+        async with self.bot.db.execute("""SELECT total,best_streak FROM disboard_bumper_stats
+            WHERE guild_id=? AND user_id=?""",(guild_id,user_id)) as cur:
+            stats=await cur.fetchone() or (0,0)
+        async with self.bot.db.execute("""SELECT bumper_id,streak FROM disboard_bump_events
+            WHERE guild_id=? ORDER BY timestamp DESC LIMIT 1""",(guild_id,)) as cur:
+            last=await cur.fetchone()
+        return stats[0],stats[1],last[1] if last and last[0]==user_id else 0
 
-        if row:
-            return row[0], row[1], row[2], row[3], (row[4] if len(row) > 4 else 0)
-        return 0, 0, 1, 0, 1
-
-    async def save_bump(self, guild_id: int, user_id: int, channel_id: int):
-        now = int(time.time())
-        await self.init_db()
-        await self.bot.db.execute("""
-            INSERT INTO bump_status (guild_id, last_bump_timestamp, last_bumper_id, reminder_sent, last_channel_id, pre_reminder_sent)
-            VALUES (?, ?, ?, 0, ?, 0)
-            ON CONFLICT(guild_id) DO UPDATE SET
-                last_bump_timestamp = excluded.last_bump_timestamp,
-                last_bumper_id = excluded.last_bumper_id,
-                reminder_sent = 0,
-                last_channel_id = excluded.last_channel_id,
-                pre_reminder_sent = 0
-        """, (guild_id, now, user_id, channel_id))
-        await self.bot.db.commit()
-
-        backup_cog = self.bot.get_cog("DiscordMemoryBackup")
-        if backup_cog and hasattr(backup_cog, "mark_dirty"):
-            backup_cog.mark_dirty(reason="Server Bump Recorded")
-
-    def build_cooldown_embed(self, remaining_seconds: int) -> discord.Embed:
-        ready_epoch = int(time.time()) + remaining_seconds
-        mins, secs = divmod(remaining_seconds, 60)
-        hours, mins = divmod(mins, 60)
-        time_str = f"{hours}h {mins}m {secs}s" if hours > 0 else f"{mins}m {secs}s"
-
-        embed = discord.Embed(
-            title="⏳ Bump Cooldown Active",
-            description=(
-                f"The server is currently on bump cooldown.\n"
-                f"You can bump again in **{time_str}** (<t:{ready_epoch}:R>).\n\n"
-                f"⏳ *This notice will self-destruct in **{COOLDOWN_DELETE_DELAY}** seconds.*"
-            ),
-            color=discord.Color.orange(),
-            timestamp=datetime.now(timezone.utc)
-        )
-        embed.set_footer(text="Project-Edith • Server Promotion Hub")
+    async def status_embed(self,guild,member):
+        last,bumper,_,_,_=await self.get_bump_status(guild.id)
+        next_bump=last+BUMP_COOLDOWN_SECONDS
+        if not last:
+            timing="Waiting for the first confirmed DISBOARD bump."
+        elif next_bump>int(time.time()):
+            timing=f"Next estimated bump: <t:{next_bump}:R> (<t:{next_bump}:t>)"
+        else:
+            timing="Estimated bump window is open."
+        total,best,streak=await self.member_stats(guild.id,member.id)
+        embed=discord.Embed(title="Server bump status",
+            description=f"{timing}\nUse **DISBOARD's /bump** to promote the server.\n"
+                f"Last recorded bumper: {f'<@{bumper}>' if bumper else 'Unknown'}",
+            color=discord.Color.blurple())
+        embed.add_field(name="Your current streak",value=str(streak))
+        embed.add_field(name="Personal best",value=str(best))
+        embed.add_field(name="Verified bumps",value=str(total))
+        embed.set_footer(text="200 base XP per verified bump • Streak = consecutive server bumps by the same member")
         return embed
 
-    async def process_successful_bump(self, guild: discord.Guild, member: discord.Member, channel: discord.TextChannel) -> bool:
-        async with self.bump_lock:
-            now = int(time.time())
-            last_bump, _, _, _, _ = await self.get_bump_status(guild.id)
-            if now - last_bump < BUMP_COOLDOWN_SECONDS:
-                return False
+    @commands.command(name="bumpstatus",aliases=["bump"])
+    @commands.guild_only()
+    async def prefix_bump(self,ctx):
+        await ctx.send(embed=await self.status_embed(ctx.guild,ctx.author),view=BumpView(),
+            allowed_mentions=discord.AllowedMentions.none())
 
-            await self.save_bump(guild.id, member.id, channel.id)
+    @app_commands.command(name="bumpstatus",description="Check DISBOARD cooldown, last bumper and your streak.")
+    @app_commands.guild_only()
+    async def slash_bump(self,interaction):
+        await interaction.response.send_message(embed=await self.status_embed(interaction.guild,interaction.user),
+            view=BumpView(),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
-            level_cog = self.bot.get_cog("Leveling")
-            if level_cog and hasattr(level_cog, "add_xp") and not member.bot:
-                await level_cog.add_xp(member, BUMP_REWARD_XP, reason="Server Bump Reward", channel=channel)
-
-            next_bump_time = int(time.time()) + BUMP_COOLDOWN_SECONDS
-            embed = discord.Embed(
-                title="🚀 SERVER BUMP RECORDED!",
-                description=(
-                    f"Thank you {member.mention} for bumping the server!\n\n"
-                    f"✨ **Reward:** Received **+{BUMP_REWARD_XP} XP**\n"
-                    f"⏰ **Next Bump Available:** <t:{next_bump_time}:R> (<t:{next_bump_time}:t>)\n\n"
-                    f"Click below to get pinged when the next bump is ready!"
-                ),
-                color=discord.Color.from_rgb(0, 168, 252),
-                timestamp=datetime.now(timezone.utc)
-            )
-            if guild.icon:
-                embed.set_thumbnail(url=guild.icon.url)
-            embed.set_footer(text="Project-Edith • Server Promotion Hub")
-
-            await channel.send(embed=embed, view=BumpView())
-            return True
-
-    @commands.command(name="bump")
-    async def prefix_bump(self, ctx: commands.Context):
+    async def handle_confirmation(self,message):
+        if not disboard_success(message) or not isinstance(message.channel,discord.TextChannel):
+            return
+        guild=message.guild
+        interaction_id,member_id=interaction_identity(message)
+        member=guild.get_member(member_id) if member_id else None
+        if member_id and not member:
+            try:
+                member=await guild.fetch_member(member_id)
+            except discord.HTTPException:
+                pass
+        if not isinstance(member,discord.Member) or member.bot or member.guild.id!=guild.id:
+            member=None
+        level_cog=self.bot.get_cog("Leveling")
+        if not level_cog:
+            # Startup is incomplete. Do not register a reward until the leveling system is ready.
+            return
+        amount=math.ceil(BUMP_REWARD_XP*BOOSTER_XP_MULTIPLIER) if member and is_server_booster(member) else BUMP_REWARD_XP
+        timestamp=int(message.created_at.timestamp())
+        async with self.bump_lock,level_cog.xp_lock:
+            result=await asyncio.to_thread(record_verified_bump,self.bot.db_path,
+                guild_id=guild.id,message_id=message.id,interaction_id=interaction_id,
+                timestamp=timestamp,channel_id=message.channel.id,bumper_id=member.id if member else 0,
+                display_name=member.display_name if member else "",reward=amount)
+        if not result:
+            return
+        backup=self.bot.get_cog("DiscordMemoryBackup")
+        if backup and hasattr(backup,"mark_dirty"):
+            backup.mark_dirty(reason="Verified DISBOARD bump")
+        ready=timestamp+BUMP_COOLDOWN_SECONDS
+        embed=discord.Embed(title="Bump successful",color=discord.Color.green(),
+            description=f"**Bumped by:** {member.mention if member else 'Unknown (Discord did not identify the bumper)'}")
+        if member:
+            embed.add_field(name="XP reward",value=f"+{result.xp:,} XP" if result.xp else "0 XP (maximum level)")
+            embed.add_field(name="Current streak",value=f"🔥 {result.streak} consecutive")
+            embed.add_field(name="Total verified bumps",value=str(result.total))
+            embed.add_field(name="Personal best",value=str(result.best))
+            embed.set_thumbnail(url=member.display_avatar.url)
+        else:
+            embed.add_field(name="XP reward",value="Not awarded — bumper could not be verified.",inline=False)
+        embed.add_field(name="Next bump",value=f"<t:{ready}:R> (<t:{ready}:t>)",inline=False)
+        embed.set_footer(text="EDITH • DISBOARD")
         try:
-            await ctx.message.delete()
-        except Exception:
+            await message.channel.send(embed=embed,view=BumpView(),allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
             pass
-
-        now = int(time.time())
-        last_bump, _, _, _, _ = await self.get_bump_status(ctx.guild.id)
-        diff = now - last_bump
-
-        if diff < BUMP_COOLDOWN_SECONDS:
-            remaining = BUMP_COOLDOWN_SECONDS - diff
-            embed = self.build_cooldown_embed(remaining)
-            await ctx.send(embed=embed, delete_after=COOLDOWN_DELETE_DELAY)
-            return
-
-        disboard_present = ctx.guild.get_member(DISBOARD_BOT_ID) is not None
-        if disboard_present:
-            embed = discord.Embed(
-                title="🚀 Bump Ready on Disboard!",
-                description=(
-                    f"The server bump window is currently **OPEN**!\n"
-                    f"Run Disboard's `/bump` command right now to boost the server and automatically claim **+{BUMP_REWARD_XP} XP**!"
-                ),
-                color=discord.Color.green()
-            )
-            await ctx.send(embed=embed, view=BumpView(), delete_after=15)
-            return
-
-        await self.process_successful_bump(ctx.guild, ctx.author, ctx.channel)
-
-    @app_commands.command(name="bump", description="Check server bump timer or record a bump for +200 XP.")
-    async def slash_bump(self, interaction: discord.Interaction):
-        now = int(time.time())
-        last_bump, _, _, _, _ = await self.get_bump_status(interaction.guild_id)
-        diff = now - last_bump
-
-        if diff < BUMP_COOLDOWN_SECONDS:
-            remaining = BUMP_COOLDOWN_SECONDS - diff
-            embed = self.build_cooldown_embed(remaining)
-            await interaction.response.send_message(embed=embed, ephemeral=True)
-            return
-
-        disboard_present = interaction.guild.get_member(DISBOARD_BOT_ID) is not None
-        if disboard_present:
-            embed = discord.Embed(
-                title="🚀 Bump Window Open!",
-                description=(
-                    f"The 2-hour cooldown has finished!\n"
-                    f"Execute Disboard's `/bump` command to boost the server and receive **+{BUMP_REWARD_XP} XP**."
-                ),
-                color=discord.Color.green()
-            )
-            await interaction.response.send_message(embed=embed, view=BumpView(), ephemeral=True)
-            return
-
-        await interaction.response.defer(ephemeral=True)
-        await self.process_successful_bump(interaction.guild, interaction.user, interaction.channel)
-        await interaction.followup.send("✅ Server bump verified and recorded!", ephemeral=True)
+        if member and result.level>result.old_level:
+            await level_cog.notify_level_up(member,result.old_level,result.level,message.channel)
 
     @commands.Cog.listener()
-    async def on_message(self, message: discord.Message):
-        if not message.guild or await is_command_message(self.bot,message):
-            return
+    async def on_message(self,message):
+        await self.handle_confirmation(message)
 
-        if message.author.id == DISBOARD_BOT_ID and message.embeds:
-            description = (message.embeds[0].description or "").lower()
-            if "bump done" in description or "check it on disboard" in description:
-                bumper = None
+    @commands.Cog.listener()
+    async def on_message_edit(self,before,after):
+        await self.handle_confirmation(after)
 
-                if getattr(message, "interaction", None) and message.interaction.user:
-                    bumper = message.interaction.user
-
-                if not bumper:
-                    async for prev_msg in message.channel.history(limit=7, before=message):
-                        if not prev_msg.author.bot:
-                            bumper = prev_msg.author
-                            break
-
-                target_user = bumper or message.guild.me
-                await self.process_successful_bump(message.guild, target_user, message.channel)
+    async def send_due_reminder(self,guild,now):
+        async with self.bump_lock:
+            last,_,sent,last_channel,pre_sent=await self.get_bump_status(guild.id)
+            if not last:
+                return
+            elapsed=now-last
+            final=elapsed>=BUMP_COOLDOWN_SECONDS and not sent
+            early=BUMP_PRE_REMINDER_SECONDS<=elapsed<BUMP_COOLDOWN_SECONDS and not pre_sent
+            if not (final or early):
+                return
+            channel=await configured_channel(self.bot,guild,"bump")
+            if not channel:
+                # An explicit off/deleted mapping must not redirect notices elsewhere.
+                mapping=await self.bot.guild_settings.get(guild.id,"bump")
+                if mapping is not None:
+                    return
+                channel=guild.get_channel(last_channel)
+            if not isinstance(channel,discord.TextChannel) or channel.guild.id!=guild.id:
+                return
+            role=await selected_role(self.bot,guild,"bump_role",getattr(config,"BUMP_PING_ROLE_NAME","Bump Pings"))
+            if not role or role.is_default() or role.managed:
+                role=None
+            embed=discord.Embed(title="Bump ready" if final else "Bump reminder • 15 minutes",
+                description=("Use **DISBOARD's /bump** now to earn 200 base XP."
+                    if final else f"Next bump available <t:{last+BUMP_COOLDOWN_SECONDS}:R>."),
+                color=discord.Color.green() if final else discord.Color.gold())
+            embed.set_footer(text="EDITH • DISBOARD")
+            try:
+                await channel.send(content=role.mention if role else None,embed=embed,view=BumpView(),
+                    allowed_mentions=discord.AllowedMentions(roles=[role] if role else [],users=False,everyone=False))
+            except discord.HTTPException:
+                return  # Retry later; never mark a failed reminder as sent.
+            column="reminder_sent" if final else "pre_reminder_sent"
+            await self.bot.db.execute(f"""UPDATE bump_status SET {column}=1
+                WHERE guild_id=? AND last_bump_timestamp=?""",(guild.id,last))
+            await self.bot.db.commit()
 
     @tasks.loop(minutes=1)
     async def bump_reminder_loop(self):
-        if not hasattr(self.bot, "db") or not self.bot.db:
+        if not self.bot.db:
             return
-
-        now = int(time.time())
-
+        now=int(time.time())
         for guild in self.bot.guilds:
-            last_bump, _, reminder_sent, last_channel_id, pre_reminder_sent = await self.get_bump_status(guild.id)
-            if last_bump == 0:
-                continue
-
-            channel = guild.get_channel(last_channel_id) or guild.system_channel
-            if not channel:
-                continue
-
-            role_name = getattr(config, "BUMP_PING_ROLE_NAME", "Bump Pings")
-            role = await selected_role(self.bot,guild,"bump_role",role_name)
-            mention_str = role.mention if role and not role.is_default() else ""
-            elapsed = now - last_bump
-
-            if elapsed >= BUMP_PRE_REMINDER_SECONDS and pre_reminder_sent == 0 and elapsed < BUMP_COOLDOWN_SECONDS:
-                await self.bot.db.execute(
-                    "UPDATE bump_status SET pre_reminder_sent = 1 WHERE guild_id = ?",
-                    (guild.id,)
-                )
-                await self.bot.db.commit()
-
-                ready_time = last_bump + BUMP_COOLDOWN_SECONDS
-                embed = discord.Embed(
-                    title="⏳ Bump Window Approaching (15 Minutes)",
-                    description=(
-                        f"Get ready! The server bump window opens in **15 minutes** (<t:{ready_time}:R>).\n\n"
-                        f"Bump at <t:{ready_time}:t> to claim **+{BUMP_REWARD_XP} XP**!"
-                    ),
-                    color=discord.Color.gold(),
-                    timestamp=datetime.now(timezone.utc)
-                )
-                if guild.icon:
-                    embed.set_thumbnail(url=guild.icon.url)
-                embed.set_footer(text="Project-Edith • Bump Radar")
-
-                try:
-                    await channel.send(
-                        content=f"🔔 {mention_str}",
-                        embed=embed,
-                        view=BumpView(),
-                        allowed_mentions=discord.AllowedMentions(roles=[role] if role and not role.is_default() else [], users=False, everyone=False)
-                    )
-                except Exception as e:
-                    print(f"[BUMP PRE-REMINDER ERROR] {e}")
-
-            if elapsed >= BUMP_COOLDOWN_SECONDS and reminder_sent == 0:
-                await self.bot.db.execute(
-                    "UPDATE bump_status SET reminder_sent = 1 WHERE guild_id = ?",
-                    (guild.id,)
-                )
-                await self.bot.db.commit()
-
-                embed = discord.Embed(
-                    title="⏰ SERVER BUMP READY!",
-                    description=(
-                        f"The 2-hour cooldown has elapsed!\n\n"
-                        f"Run `/bump` now to boost the server and claim **+{BUMP_REWARD_XP} XP**!"
-                    ),
-                    color=discord.Color.green(),
-                    timestamp=datetime.now(timezone.utc)
-                )
-                if guild.icon:
-                    embed.set_thumbnail(url=guild.icon.url)
-                embed.set_footer(text="Project-Edith • Server Promotion Hub")
-
-                try:
-                    await channel.send(
-                        content=f"📢 {mention_str}",
-                        embed=embed,
-                        view=BumpView(),
-                        allowed_mentions=discord.AllowedMentions(roles=[role] if role and not role.is_default() else [], users=False, everyone=False)
-                    )
-                except Exception as e:
-                    print(f"[BUMP FINAL REMINDER ERROR] {e}")
+            try:
+                await self.send_due_reminder(guild,now)
+            except Exception as exc:
+                print(f"[BUMP REMINDER] {guild.id}: {type(exc).__name__}")
 
     @bump_reminder_loop.before_loop
     async def before_bump_loop(self):
@@ -354,4 +262,3 @@ class Bumping(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Bumping(bot))
-
