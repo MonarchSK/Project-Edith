@@ -174,3 +174,68 @@ class BumpRoleLockTests(unittest.IsolatedAsyncioTestCase):
             await ReviveRoleToggleView().children[0].callback(interaction)
         member.add_roles.assert_not_awaited()
         member.remove_roles.assert_not_awaited()
+
+
+class BumpAccessCommandTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.guild=SimpleNamespace(id=11,owner_id=900,me=SimpleNamespace(
+            top_role=90,guild_permissions=discord.Permissions(manage_roles=True)))
+        self.actor=MagicMock(spec=discord.Member)
+        self.actor.guild=self.guild;self.actor.id=900;self.actor.bot=False
+        self.actor.guild_permissions=discord.Permissions(administrator=True)
+        self.actor.top_role=100
+        self.member=MagicMock(spec=discord.Member)
+        self.member.guild=self.guild;self.member.id=12;self.member.bot=False
+        self.member.top_role=1;self.member.roles=[]
+        self.member.guild_permissions=discord.Permissions.none()
+        self.member.add_roles=AsyncMock();self.member.remove_roles=AsyncMock()
+        self.role=MagicMock(spec=discord.Role)
+        self.role.guild=self.guild;self.role.id=21;self.role.name="Bump Pings"
+        self.role.managed=False;self.role.is_default.return_value=False
+        self.role.__lt__.return_value=True;self.role.__ge__.return_value=False
+        self.role.permissions=discord.Permissions(read_messages=True,read_message_history=True)
+        self.channel=MagicMock(spec=discord.TextChannel)
+        self.channel.id=55;self.channel.guild=self.guild
+        self.channel.overwrites_for.side_effect=lambda target: (
+            discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True)
+            if target is self.role else discord.PermissionOverwrite())
+        self.guild.channels=[self.channel]
+        self.cog=Bumping.__new__(Bumping)
+        self.cog.bot=SimpleNamespace(guild_settings=SimpleNamespace(get=AsyncMock(return_value=None)))
+
+    async def change(self,action):
+        with patch("cogs.bumping.selected_role",new=AsyncMock(return_value=self.role)),patch("cogs.bumping.configured_channel",new=AsyncMock(return_value=self.channel)):
+            return await self.cog.change_bump_access(self.guild,self.actor,self.member,action)
+
+    async def test_admin_grants_and_revokes_only_existing_role(self):
+        message,changed=await self.change("grant")
+        self.assertTrue(changed,message)
+        self.member.add_roles.assert_awaited_once()
+        self.assertIs(self.member.add_roles.await_args.args[0],self.role)
+        self.member.roles=[self.role]
+        self.role.permissions=discord.Permissions(mention_everyone=True,create_instant_invite=True)
+        message,changed=await self.change("revoke")
+        self.assertTrue(changed,message)
+        self.member.remove_roles.assert_awaited_once()
+        self.assertIs(self.member.remove_roles.await_args.args[0],self.role)
+
+    async def test_unsafe_role_and_other_guild_denied(self):
+        self.role.permissions=discord.Permissions(mention_everyone=True,create_instant_invite=True)
+        message,changed=await self.change("grant")
+        self.assertFalse(changed)
+        self.assertIn("unsafe",message)
+        self.member.add_roles.assert_not_awaited()
+        self.role.permissions=discord.Permissions.none()
+        self.member.guild=SimpleNamespace(id=99)
+        self.assertFalse((await self.change("grant"))[1])
+        self.member.add_roles.assert_not_awaited()
+
+    async def test_non_admin_and_member_specific_deny(self):
+        self.actor.guild_permissions=discord.Permissions(manage_roles=True)
+        self.assertFalse((await self.change("grant"))[1])
+        self.actor.guild_permissions=discord.Permissions(administrator=True)
+        self.channel.overwrites_for.side_effect=lambda target: (
+            discord.PermissionOverwrite(view_channel=True,send_messages=True)
+            if target is self.role else discord.PermissionOverwrite(view_channel=False))
+        self.assertFalse((await self.change("grant"))[1])
+        self.member.add_roles.assert_not_awaited()

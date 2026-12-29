@@ -63,7 +63,7 @@ class WelcomePortalView(discord.ui.View):
             description=(
                 "• **Rank Milestones:** Chat and stay in voice to hit Levels **5, 10, 25, and 50** for exclusive roles!\n"
                 "• **Server Boosters:** Enjoy an automatic **1.5x XP Multiplier** on all activities.\n"
-                "• **Bump Pings:** Staff-managed notifications for DISBOARD bump reminders. Check `.bumpstatus` anytime.\n"
+                "• **Bump Pings:** Administrator-managed access and notifications for DISBOARD bump reminders. Check `.bumpstatus` anytime.\n"
                 "• **Revive Alerts:** Opt-in via `.revive` to participate in surprise discussion topics."
             ),
             color=discord.Color.gold()

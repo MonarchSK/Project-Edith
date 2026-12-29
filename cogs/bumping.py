@@ -9,7 +9,8 @@ import config
 from core.routing import configured_channel
 from core.bump_rewards import BUMP_COOLDOWN_SECONDS, BUMP_REWARD_XP, record_verified_bump
 from cogs.leveling import BOOSTER_XP_MULTIPLIER, is_server_booster
-from core.security import selected_role
+from core.security import selected_role, manageable_role, safe_self_role, can_target, staff_map, private_security_log
+from cogs.security_setup import channel_match
 
 BUMP_PRE_REMINDER_SECONDS = 6300   # 1 Hour 45 Minutes (15 min warning)
 DISBOARD_BOT_ID = 302050872383242240
@@ -116,6 +117,73 @@ class Bumping(commands.Cog):
     async def slash_bump(self,interaction):
         await interaction.response.send_message(embed=await self.status_embed(interaction.guild,interaction.user),
             ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    async def change_bump_access(self,guild,actor,member,action):
+        """Only a real Discord administrator may assign the configured access role."""
+        if (not isinstance(actor,discord.Member) or actor.bot or actor.guild.id!=guild.id
+                or not actor.guild_permissions.administrator):
+            return "Only server administrators can manage bump access.",False
+        action=action.strip().lower()
+        if action not in ("grant","revoke"):
+            return "Choose grant or revoke.",False
+        permitted,reason=can_target(actor,member)
+        if not permitted:
+            return reason,False
+        role=await selected_role(self.bot,guild,"bump_role",getattr(config,"BUMP_PING_ROLE_NAME","Bump Pings"))
+        if not manageable_role(role,guild):
+            return "The existing Bump Pings role is missing, ambiguous, managed, or above EDITH.",False
+        if actor.id!=guild.owner_id and role>=actor.top_role:
+            return "The role is at or above your highest role.",False
+        mapping=await staff_map(self.bot,guild)
+        if mapping and str(role.id) in mapping:
+            return "The selected role is a staff role; select a dedicated Bump Pings role.",False
+        if action=="revoke":
+            if role not in member.roles:
+                return "This member does not have the Bump Pings role.",False
+            try:
+                await member.remove_roles(role,reason=f"Bump access revoked by administrator {actor.id}")
+            except discord.HTTPException:
+                return "Discord rejected the role change. Check EDITH's permissions and hierarchy.",False
+            return "Bump Pings removed. Other independent channel permissions are unchanged.",True
+
+        channel=await configured_channel(self.bot,guild,"bump")
+        if channel is None and await self.bot.guild_settings.get(guild.id,"bump") is None:
+            channel=channel_match(guild,"bump","bump")
+        if not channel:
+            return "Configure the existing bump channel with /serverconfig bump first.",False
+        # An assignment must not grant unrelated powers or access elsewhere.
+        if not safe_self_role(role,guild,notification=True,allowed_channel_ids=[channel.id]):
+            return ("Bump Pings has unsafe permissions. Remove elevated permissions such as Mention Everyone "
+                    "and Create Invite, and preserve only the intended bump-channel access. No role was changed."),False
+        role_overwrite=channel.overwrites_for(role)
+        if role_overwrite.view_channel is not True or role_overwrite.send_messages is not True:
+            return "Bump Pings must explicitly allow View Channel and Send Messages in the configured bump channel.",False
+        member_overwrite=channel.overwrites_for(member)
+        if any(getattr(member_overwrite,p) is False for p in ("view_channel","send_messages","use_application_commands")):
+            return "A member-specific deny blocks bump access. Review it manually; no permissions were changed.",False
+        if role in member.roles:
+            return "This member already has the Bump Pings role.",False
+        try:
+            await member.add_roles(role,reason=f"Bump access granted by administrator {actor.id}")
+        except discord.HTTPException:
+            return "Discord rejected the role change. Check EDITH's permissions and hierarchy.",False
+        return "Bump Pings assigned. The member can use the access and reminders granted by that role.",True
+
+    @commands.hybrid_command(name="bumpaccess",description="Grant or revoke a member's staff-managed bump access.")
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
+    async def bumpaccess(self,ctx,member:discord.Member,action:str="grant"):
+        """Administrator only: .bumpaccess @member [grant/revoke]"""
+        if not ctx.guild:
+            return
+        await ctx.defer(ephemeral=True)
+        async with self.bump_lock:
+            message,changed=await self.change_bump_access(ctx.guild,ctx.author,member,action)
+        if changed:
+            await private_security_log(self.bot,ctx.guild,"Bump access changed",
+                f"Action: {action.strip().lower()}\nAdministrator: {ctx.author.id}\nMember: {member.id}")
+        await ctx.send(message,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     async def handle_confirmation(self,message):
         if not disboard_success(message) or not isinstance(message.channel,discord.TextChannel):
