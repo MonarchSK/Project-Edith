@@ -21,10 +21,10 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(bot.cogs), 24)
                     self.assertTrue(all(v == "OK" for v in bot.cog_load_status.values()))
                     self.assertIsNotNone(bot.guild_settings)
-                    for name in ("help", "sync", "rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo"):
+                    for name in ("help", "sync", "rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo"):
                         self.assertIsNotNone(bot.get_command(name), name)
                     names = {command.name for command in bot.tree.get_commands()}
-                    self.assertTrue({"rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo"}.issubset(names))
+                    self.assertTrue({"rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo"}.issubset(names))
                     self.assertTrue({"help", "version", "terms", "privacy"}.issubset(names))
                     self.assertIsNotNone(bot.get_command("version"))
                     directory_embed = await generate_command_directory_embed(

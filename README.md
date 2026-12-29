@@ -35,6 +35,18 @@ A server administrator can use `.serverconfig` or `/serverconfig` to view settin
 
 Use `off` to clear an explicitly assigned channel (some existing features still use their local automatic fallback); `prefix off` restores original prefixes. Only channels belonging to the current guild are accepted. Log channels must not be visible to the default role. Legacy environment channel IDs only resolve within the guild which actually contains that channel. `setup_layout` configures the local server, never the global backup vault.
 
+## Member onboarding (optional, per-server)
+
+No welcome channel is needed. An administrator creates a unique `Member` role (or the role named by `MEMBER_ROLE_NAME`) below EDITH, with ordinary community permissions only. Set channel permissions so unregistered users cannot enter restricted channels and leave an existing channel available for them to use slash commands. EDITH does not create roles, modify channel permissions, or remove roles from existing members. Disable any other automatic Member assignment in Discord or other bots if registration is mandatory.
+
+* `/onboardconfig required` — enable rules acceptance and registration before EDITH grants Member; refuses a missing, unmanageable or elevated role.
+* `/onboardpanel` — optionally place a persistent registration button in an existing accessible channel such as rules, for members who block DMs.
+* `/onboard` — private slash-command fallback or retry if a role could not be assigned. The member clicks the rules acceptance button to open the form; Discord does not permit unsolicited modals.
+* `/onboardinginfo @member` — administrators only; view answers privately.
+* `/onboardconfig optional` — offer the form without requiring it for membership. Use `off` (default) to return to the prior welcome behavior. `/serverconfig welcome off` disables legacy welcome greetings.
+
+The form requests a preferred name (not a legal name), optional birthday day/month only, and a brief joining reason. It records the rules version and current membership timestamp; a rejoining member must register again. Native Discord Rules Screening must also be completed before EDITH grants Member. Registration does not change existing nicknames, XP, birthdays or role assignments. Existing birthdays are never overwritten by registration. Data is scoped to each server and stored in SQLite alongside existing records and backups. Joining reasons are not posted publicly. The default rules are defined in `core/onboarding.py`; update both the rules and version if changing the policy. Review the published privacy notice before enabling this feature.
+
 ## Database and backup safety
 
 A valid existing local database is never overwritten automatically. With missing local storage, the bot searches the configured backup channel for same-bot SQLite snapshots and validates them before atomic recovery; inaccessible or corrupt trusted backups fail closed. Invalid local files and orphaned sidecars require manual recovery.
