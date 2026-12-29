@@ -176,6 +176,23 @@ class DashboardWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.snapshot(11)[0]["warnings"],0)
         self.a.fetch_member.assert_awaited_with(99)
 
+    async def test_legacy_community_can_share_backup_vault_without_exposing_channel(self):
+        with patch("config.OPERATOR_BACKUP_GUILD_ID",11), patch("config.LEGACY_GUILD_ID",11), patch("config.BACKUP_CHANNEL_ID",112):
+            response=await self.get("/servers")
+            self.assertIn("Chill &lt;script&gt;",await response.text())
+            response=await self.get("/servers/11?tab=channels")
+            self.assertEqual(response.status,200)
+            self.assertNotIn('value="112"',await response.text())
+            fields={k:"auto" for k in CHANNEL_FIELDS}
+            fields.update(csrf=self.session.csrf,bump="112")
+            self.assertEqual((await self.post("/servers/11/settings/channels",fields)).status,400)
+            self.assertEqual((await self.get("/servers/22")).status,403)
+
+    async def test_dedicated_backup_guild_remains_unavailable(self):
+        with patch("config.OPERATOR_BACKUP_GUILD_ID",11), patch("config.LEGACY_GUILD_ID",22):
+            self.assertNotIn("Chill &lt;script&gt;",await (await self.get("/servers")).text())
+            self.assertEqual((await self.get("/servers/11")).status,403)
+
     async def test_permission_revocation_blocks_every_request(self):
         self.oauth.admin_guilds.return_value=set()
         self.assertEqual((await self.get("/servers/11")).status,403)

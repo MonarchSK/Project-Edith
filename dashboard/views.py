@@ -181,6 +181,8 @@ def ai(guild,session,s,ai_state):
 def giveaways(guild,records):
     rows=""
     for g in records:
+        if g["channel_id"] == config.BACKUP_CHANNEL_ID:
+            continue
         channel=guild.get_channel(g["channel_id"])
         link=f'<a href="https://discord.com/channels/{guild.id}/{g["channel_id"]}/{g["message_id"]}" rel="noreferrer">Open in Discord ↗</a>' if channel else "Channel unavailable"
         rows+=f'<tr><td>{e(g["prize"])}</td><td><span class="status">{e(g["state"])}</span></td><td>{e(g["entries"])}</td><td>{e(g["winner_count"])}</td><td>{e(timestamp(g["ends_at"]))}</td><td>{link}</td></tr>'

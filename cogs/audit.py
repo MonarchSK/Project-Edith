@@ -4,7 +4,7 @@ import discord
 from discord.ext import commands, tasks
 from datetime import datetime, timezone, timedelta
 import config
-from core.routing import configured_channel, private_log_channel
+from core.routing import configured_channel, private_log_channel, is_backup_channel
 
 RETENTION_DAYS = 3
 
@@ -105,7 +105,7 @@ class AuditLogs(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message_delete(self, message: discord.Message):
-        if message.author.bot or not message.guild:
+        if message.author.bot or not message.guild or is_backup_channel(message.channel):
             return
 
         channel = await self.get_or_create_audit_channel(message.guild)
@@ -149,7 +149,7 @@ class AuditLogs(commands.Cog):
 
     @commands.Cog.listener()
     async def on_bulk_message_delete(self, messages: list[discord.Message]):
-        if not messages:
+        if not messages or is_backup_channel(messages[0].channel):
             return
         guild = messages[0].guild
         if not guild:
@@ -174,7 +174,7 @@ class AuditLogs(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message_edit(self, before: discord.Message, after: discord.Message):
-        if before.author.bot or not before.guild:
+        if before.author.bot or not before.guild or is_backup_channel(before.channel):
             return
 
         if before.content == after.content:

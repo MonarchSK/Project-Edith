@@ -17,6 +17,20 @@ CHANNEL_FIELDS = {
 }
 
 
+def dedicated_backup_guild(guild_id):
+    """A separate operator vault is not a community; the original guild may share it."""
+    return bool(config.OPERATOR_BACKUP_GUILD_ID
+                and guild_id == config.OPERATOR_BACKUP_GUILD_ID
+                and guild_id != config.LEGACY_GUILD_ID)
+
+
+def is_backup_channel(channel):
+    """Protect the configured backup text channel and its threads."""
+    return bool(config.BACKUP_CHANNEL_ID and channel is not None
+                and (channel.id == config.BACKUP_CHANNEL_ID
+                     or getattr(channel, "parent_id", None) == config.BACKUP_CHANNEL_ID))
+
+
 async def configured_channel(bot, guild, field):
     if guild is None:
         return None

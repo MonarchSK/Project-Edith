@@ -5,7 +5,7 @@ from pathlib import Path
 import discord
 from aiohttp import web
 import config
-from core.routing import CHANNEL_FIELDS, configured_channel, private_log_channel
+from core.routing import CHANNEL_FIELDS, configured_channel, private_log_channel, dedicated_backup_guild
 from core.security import private_security_log
 from .auth import DiscordOAuth, Sessions, OAuthError
 from .store import DashboardStore
@@ -278,7 +278,7 @@ class Dashboard:
             raise web.HTTPServiceUnavailable(text="Discord server permissions could not be verified.")
 
     def visible_guild(self,guild):
-        return guild and not guild.unavailable and guild.id!=config.OPERATOR_BACKUP_GUILD_ID
+        return guild and not guild.unavailable and not dedicated_backup_guild(guild.id)
 
     async def servers(self,request):
         session=self.require_session(request)

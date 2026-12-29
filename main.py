@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import config
 from core.database import open_database, restore_database
 from core.settings import GuildSettings
-from core.routing import configured_channel, guild_prefixes, resolve_prefix, private_log_channel
+from core.routing import configured_channel, guild_prefixes, resolve_prefix, private_log_channel, dedicated_backup_guild
 from core.presentation import make_embed
 from core.version import VERSION
 
@@ -87,7 +87,7 @@ async def generate_command_directory_embed(bot: commands.Bot, guild: discord.Gui
 
 async def resolve_or_create_commands_channel(bot, guild: discord.Guild, *, create=False) -> discord.TextChannel | None:
     """Find an existing channel; provision only on an explicit administrator request."""
-    if config.OPERATOR_BACKUP_GUILD_ID and guild.id == config.OPERATOR_BACKUP_GUILD_ID:
+    if dedicated_backup_guild(guild.id):
         return None
     channel = await configured_channel(bot, guild, "commands")
     if channel:

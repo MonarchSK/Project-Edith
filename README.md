@@ -39,7 +39,7 @@ Use `off` to clear an explicitly assigned channel (some existing features still 
 
 A valid existing local database is never overwritten automatically. With missing local storage, the bot searches the configured backup channel for same-bot SQLite snapshots and validates them before atomic recovery; inaccessible or corrupt trusted backups fail closed. Invalid local files and orphaned sidecars require manual recovery.
 
-The shared SQLite database contains multiple servers' private data, including archive tables. Never configure an ordinary community server as its backup destination. New Discord backup uploads require BOTH `BACKUP_CHANNEL_ID` and `OPERATOR_BACKUP_GUILD_ID` to point to a dedicated, operator-controlled, private vault; the default role must not be able to view the channel. All members/roles that can read the vault, including its administrators, must be trusted operators. If unset, shared uploads are disabled; use persistent local storage plus operator-managed backups. The older configured backup channel can still be used for initial recovery. Only the bot owner can manually run the global backup or global sync commands. A server admin cannot change operator vault configuration.
+The shared SQLite database contains multiple servers' private data, including archive tables. Use a separate operator-only backup server whenever possible. New Discord backup uploads require BOTH `BACKUP_CHANNEL_ID` and `OPERATOR_BACKUP_GUILD_ID` to point to an operator-controlled, private vault; the default role must not be able to view the channel. All members/roles that can read the vault, including its administrators, must be trusted operators. If unset, shared uploads are disabled; use persistent local storage plus operator-managed backups. The older configured backup channel can still be used for initial recovery. Only the bot owner can manually run the global backup or global sync commands. A server admin cannot change operator vault configuration. If the operator deliberately uses the original legacy guild as the vault guild, EDITH permits normal command panels and administrator dashboard access there. The backup channel is still excluded from selectable destinations and message edit/delete audit logs. This arrangement is safe only if every administrator and other person who can access the channel is a trusted operator; use a separate server before expanding staff access.
 
 ## Phase 3 — staff policy and security
 
@@ -141,7 +141,7 @@ Run the offline tests, then test in a private Discord server with a configured A
 
 ## Phase 6 — Web dashboard
 
-An optional, minimal dark web dashboard runs in the same Python process as EDITH using aiohttp. It uses the existing SQLite database, never creates a second bot, and is disabled by default. Server administrators sign in through Discord OAuth2 using `identify guilds`; the dashboard intersects Discord's current administrator permissions with the guilds EDITH is in and independently rechecks the member using the bot before each protected read or write. The operator backup-vault guild is excluded. No anonymous server access, bot token, OpenAI key, private message content, confession content, member database export or ticket transcripts are provided by the dashboard.
+An optional, minimal dark web dashboard runs in the same Python process as EDITH using aiohttp. It uses the existing SQLite database, never creates a second bot, and is disabled by default. Server administrators sign in through Discord OAuth2 using `identify guilds`; the dashboard intersects Discord's current administrator permissions with the guilds EDITH is in and independently rechecks the member using the bot before each protected read or write. A separate operator backup-vault guild is excluded; if it is the same as the original legacy guild, normal administrator access to community settings is permitted without exposing backup contents. No anonymous server access, bot token, OpenAI key, private message content, confession content, member database export or ticket transcripts are provided by the dashboard.
 
 ### Pages and controls
 
@@ -203,7 +203,7 @@ Set these hosting environment variables:
 | Variable | Purpose |
 | --- | --- |
 | `BACKUP_CHANNEL_ID` | New vault text channel ID |
-| `OPERATOR_BACKUP_GUILD_ID` | Dedicated private vault guild ID |
+| `OPERATOR_BACKUP_GUILD_ID` | Operator-controlled private vault guild ID |
 | `BACKUP_IMPORT_MESSAGE_ID` | Exact Discord message ID of your manually uploaded .db file |
 | `BACKUP_REQUIRE_RESTORE` | Set to `1` for Discord-only recovery; refuse to initialize an empty database if no trusted backup is available |
 | `LEGACY_GUILD_ID` | Original community server ID for assigning legacy records |

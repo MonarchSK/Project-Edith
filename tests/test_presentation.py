@@ -31,6 +31,22 @@ class ChannelPreservationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await resolve_or_create_commands_channel(bot, guild, create=True))
         guild.create_text_channel.assert_not_awaited()
 
+    async def test_shared_legacy_vault_keeps_existing_commands_channel(self):
+        backup=SimpleNamespace(id=50,name="bot-commands-backup")
+        command=SimpleNamespace(id=51,name="bot-commands")
+        guild=SimpleNamespace(id=123,text_channels=[backup,command],create_text_channel=AsyncMock())
+        bot=SimpleNamespace(guild_settings=None)
+        with patch.object(config,"OPERATOR_BACKUP_GUILD_ID",123), patch.object(config,"LEGACY_GUILD_ID",123), patch.object(config,"BACKUP_CHANNEL_ID",50), patch("main.configured_channel",new=AsyncMock(return_value=None)):
+            self.assertIs(await resolve_or_create_commands_channel(bot,guild),command)
+        guild.create_text_channel.assert_not_awaited()
+
+    async def test_separate_backup_vault_still_has_no_directory(self):
+        guild=SimpleNamespace(id=123,text_channels=[],create_text_channel=AsyncMock())
+        bot=SimpleNamespace(guild_settings=None)
+        with patch.object(config,"OPERATOR_BACKUP_GUILD_ID",123), patch.object(config,"LEGACY_GUILD_ID",456):
+            self.assertIsNone(await resolve_or_create_commands_channel(bot,guild,create=True))
+        guild.create_text_channel.assert_not_awaited()
+
     async def test_diagnostics_do_not_create_error_channel(self):
         guild = SimpleNamespace(id=123, text_channels=[], create_text_channel=AsyncMock())
         bot = SimpleNamespace(guild_settings=None)
