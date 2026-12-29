@@ -3,7 +3,7 @@ import re
 import unicodedata
 import discord
 from discord.ext import commands
-from core.security import STAFF_TIERS,unique_named_role,safe_self_role
+from core.security import STAFF_TIERS,unique_named_role
 from core.routing import private_log_channel
 import config
 
@@ -64,12 +64,12 @@ class SecuritySetup(commands.Cog):
         if revive:
             settings["revive_role"]=revive.id
         bump=unique_named_role(guild,"Bump Pings")
-        # Save explicit selection even if unsafe; runtime refuses assignment until repaired.
+        # Store the existing reminder target; no self-service role assignment is provided.
         if bump:
             settings["bump_role"]=bump.id
         await self.bot.guild_settings.set_many(guild.id,settings)
         await ctx.send("Profile saved for this server. Existing roles/channels were not edited. "
-            "AutoMod starts in monitor mode. Review Bump Pings permissions before enabling opt-in. "
+            "AutoMod starts in monitor mode. Bump Pings is staff-managed; review its Discord permissions. "
             "Run /securityrole to adjust mappings.",ephemeral=True)
 
     @commands.hybrid_command(name="securityrole",description="Configure a staff role and its EDITH access tier.")
@@ -98,7 +98,7 @@ class SecuritySetup(commands.Cog):
         if kind not in ("bump","revive") or role.is_default() or role.managed:
             return await ctx.send("Choose bump or revive and a normal role.",ephemeral=True)
         await self.bot.guild_settings.set(ctx.guild.id,kind+"_role",role.id)
-        await ctx.send("Role selection saved. Unsafe role permissions will block automatic assignment.",ephemeral=True)
+        await ctx.send("Role selection saved. Bump Pings has no member self-service; unsafe revive roles cannot be self-assigned.",ephemeral=True)
 
 
 async def setup(bot):

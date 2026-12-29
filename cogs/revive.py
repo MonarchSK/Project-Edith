@@ -69,6 +69,11 @@ class ReviveRoleToggleView(discord.ui.View):
             await interaction.followup.send("⚠️ Lacking bot permissions to manage roles.", ephemeral=True)
             return
 
+        # Even if an administrator accidentally maps both features to one role,
+        # the revive self-service panel must not modify the staff-only bump role.
+        bump_role=await selected_role(interaction.client,guild,"bump_role",getattr(config,"BUMP_PING_ROLE_NAME","Bump Pings"))
+        if (bump_role and bump_role.id==role.id) or role.name.casefold()=="bump pings":
+            return await interaction.followup.send("Bump Pings is managed by server staff.",ephemeral=True)
         if not manageable_role(role,guild):
             return await interaction.followup.send("Revive role cannot be managed safely.",ephemeral=True)
         if role in member.roles:

@@ -5,66 +5,33 @@ import asyncio
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
-from datetime import datetime, timezone
 import config
 from core.routing import configured_channel
 from core.bump_rewards import BUMP_COOLDOWN_SECONDS, BUMP_REWARD_XP, record_verified_bump
 from cogs.leveling import BOOSTER_XP_MULTIPLIER, is_server_booster
-from core.security import selected_role,safe_self_role,manageable_role
+from core.security import selected_role
 
 BUMP_PRE_REMINDER_SECONDS = 6300   # 1 Hour 45 Minutes (15 min warning)
 DISBOARD_BOT_ID = 302050872383242240
 
 
-class BumpView(discord.ui.View):
+class RetiredBumpView(discord.ui.View):
+    """Only registered for pre-upgrade messages; never sent on new messages."""
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(
-        label="Toggle Bump Pings",
-        style=discord.ButtonStyle.secondary,
-        emoji="🔔",
-        custom_id="btn_toggle_bump_ping_role"
-    )
-    async def toggle_role(self, interaction: discord.Interaction, button: discord.ui.Button):
+    @discord.ui.button(label="Bump Pings (staff managed)",style=discord.ButtonStyle.secondary,
+                       custom_id="btn_toggle_bump_ping_role")
+    async def retired_toggle(self,interaction:discord.Interaction,button:discord.ui.Button):
         await interaction.response.defer(ephemeral=True)
-        guild = interaction.guild
-        member = interaction.user
-        role_name = getattr(config, "BUMP_PING_ROLE_NAME", "Bump Pings")
-
-        role = await selected_role(interaction.client,guild,"bump_role",role_name)
-        if not role:
-            if await interaction.client.guild_settings.get(guild.id,"bump_role") is not None or any(r.name.casefold()==role_name.casefold() for r in guild.roles):
-                return await interaction.followup.send("Configured bump role missing or ambiguous.",ephemeral=True)
+        # A legacy button can clean up its own EDITH message, never edit any roles.
+        message=interaction.message
+        if interaction.guild and message and interaction.client.user and message.author.id==interaction.client.user.id:
             try:
-                role = await guild.create_role(
-                    name=role_name,
-                    color=discord.Color.from_rgb(0, 168, 252),
-                    mentionable=True,
-                    reason="Automated Bump Notification Role"
-                )
-            except discord.Forbidden:
-                await interaction.followup.send("⚠️ Lacking permissions to manage roles.", ephemeral=True)
-                return
-
-        if not manageable_role(role,guild):
-            return await interaction.followup.send("Bump role cannot be managed safely.",ephemeral=True)
-        role_name=role.name
-        if role in member.roles:
-            try:
-                await member.remove_roles(role, reason="Self-service bump ping opt-out")
-                await interaction.followup.send(f"🔕 You have removed the **{role_name}** role.", ephemeral=True)
-            except discord.Forbidden:
-                await interaction.followup.send("❌ Discord rejected role change. Ensure Edith's role is above Bump Pings.", ephemeral=True)
-        else:
-            bump_channel=await configured_channel(interaction.client,guild,"bump")
-            if not safe_self_role(role,guild,True,[bump_channel.id] if bump_channel else []):
-                return await interaction.followup.send("Bump role has unsafe permissions. Ask an administrator to remove elevated permissions such as Mention Everyone and Create Invite.",ephemeral=True)
-            try:
-                await member.add_roles(role, reason="Self-service bump ping opt-in")
-                await interaction.followup.send(f"🔔 **{role_name} role assigned!** You'll be notified when the server can be bumped.", ephemeral=True)
-            except discord.Forbidden:
-                await interaction.followup.send("❌ Discord rejected role change. Ensure Edith's role is above Bump Pings.", ephemeral=True)
+                await message.edit(view=None)
+            except discord.HTTPException:
+                pass
+        await interaction.followup.send("Bump Pings is managed by server staff. Members cannot change it through EDITH.",ephemeral=True)
 
 
 # Confirm only a positive result from the known bot, never a member's text or a cooldown response.
@@ -98,7 +65,7 @@ class Bumping(commands.Cog):
         self.bump_reminder_loop.start()
 
     async def cog_load(self):
-        self.bot.add_view(BumpView())
+        self.bot.add_view(RetiredBumpView())
 
     def cog_unload(self):
         self.bump_reminder_loop.cancel()
@@ -141,14 +108,14 @@ class Bumping(commands.Cog):
     @commands.command(name="bumpstatus",aliases=["bump"])
     @commands.guild_only()
     async def prefix_bump(self,ctx):
-        await ctx.send(embed=await self.status_embed(ctx.guild,ctx.author),view=BumpView(),
+        await ctx.send(embed=await self.status_embed(ctx.guild,ctx.author),
             allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name="bumpstatus",description="Check DISBOARD cooldown, last bumper and your streak.")
     @app_commands.guild_only()
     async def slash_bump(self,interaction):
         await interaction.response.send_message(embed=await self.status_embed(interaction.guild,interaction.user),
-            view=BumpView(),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+            ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     async def handle_confirmation(self,message):
         if not disboard_success(message) or not isinstance(message.channel,discord.TextChannel):
@@ -193,7 +160,7 @@ class Bumping(commands.Cog):
         embed.add_field(name="Next bump",value=f"<t:{ready}:R> (<t:{ready}:t>)",inline=False)
         embed.set_footer(text="EDITH • DISBOARD")
         try:
-            await message.channel.send(embed=embed,view=BumpView(),allowed_mentions=discord.AllowedMentions.none())
+            await message.channel.send(embed=embed,allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             pass
         if member and result.level>result.old_level:
@@ -235,7 +202,7 @@ class Bumping(commands.Cog):
                 color=discord.Color.green() if final else discord.Color.gold())
             embed.set_footer(text="EDITH • DISBOARD")
             try:
-                await channel.send(content=role.mention if role else None,embed=embed,view=BumpView(),
+                await channel.send(content=role.mention if role else None,embed=embed,
                     allowed_mentions=discord.AllowedMentions(roles=[role] if role else [],users=False,everyone=False))
             except discord.HTTPException:
                 return  # Retry later; never mark a failed reminder as sent.

@@ -12,7 +12,7 @@ import aiosqlite
 
 from core.database import initialize_database
 from core.bump_rewards import record_verified_bump
-from cogs.bumping import Bumping, disboard_success, interaction_identity, DISBOARD_BOT_ID
+from cogs.bumping import Bumping, RetiredBumpView, disboard_success, interaction_identity, DISBOARD_BOT_ID
 from core.settings import GuildSettings
 
 
@@ -136,3 +136,41 @@ class ReminderTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await cog.get_bump_status(11))[2],1)
                     await cog.send_due_reminder(guild,8300)
                     self.assertEqual(channel.send.await_count,3)
+                    self.assertTrue(all("view" not in call.kwargs for call in channel.send.await_args_list))
+
+
+class BumpRoleLockTests(unittest.IsolatedAsyncioTestCase):
+    async def test_legacy_button_only_removes_old_component(self):
+        view=RetiredBumpView()
+        member=SimpleNamespace(add_roles=AsyncMock(),remove_roles=AsyncMock())
+        message=SimpleNamespace(author=SimpleNamespace(id=100),edit=AsyncMock())
+        interaction=SimpleNamespace(guild=object(),user=member,message=message,
+            client=SimpleNamespace(user=SimpleNamespace(id=100)),
+            response=SimpleNamespace(defer=AsyncMock()),followup=SimpleNamespace(send=AsyncMock()))
+        await view.children[0].callback(interaction)
+        message.edit.assert_awaited_once_with(view=None)
+        member.add_roles.assert_not_awaited()
+        member.remove_roles.assert_not_awaited()
+        interaction.followup.send.assert_awaited_once()
+
+    async def test_status_commands_have_no_toggle(self):
+        cog=Bumping.__new__(Bumping)
+        cog.status_embed=AsyncMock(return_value=discord.Embed(title="Bump status"))
+        ctx=SimpleNamespace(guild=object(),author=object(),send=AsyncMock())
+        await Bumping.prefix_bump.callback(cog,ctx)
+        self.assertNotIn("view",ctx.send.await_args.kwargs)
+        interaction=SimpleNamespace(guild=object(),user=object(),response=SimpleNamespace(send_message=AsyncMock()))
+        await Bumping.slash_bump.callback(cog,interaction)
+        self.assertNotIn("view",interaction.response.send_message.await_args.kwargs)
+
+
+    async def test_revive_toggle_cannot_modify_shared_bump_role(self):
+        from cogs.revive import ReviveRoleToggleView
+        role=SimpleNamespace(id=99,name="Bump Pings")
+        member=SimpleNamespace(add_roles=AsyncMock(),remove_roles=AsyncMock(),roles=[role])
+        interaction=SimpleNamespace(guild=object(),user=member,client=object(),
+            response=SimpleNamespace(defer=AsyncMock()),followup=SimpleNamespace(send=AsyncMock()))
+        with patch("cogs.revive.get_or_create_revive_role",new=AsyncMock(return_value=role)),patch("cogs.revive.selected_role",new=AsyncMock(return_value=role)):
+            await ReviveRoleToggleView().children[0].callback(interaction)
+        member.add_roles.assert_not_awaited()
+        member.remove_roles.assert_not_awaited()
