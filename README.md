@@ -1,6 +1,6 @@
 # Project EDITH — 2.0 development
 
-Phase 3 builds on guild-isolated activity, settings and routing with a staff access policy, additional AutoMod, safe role assignments, and ticket archiving. **Validate this branch privately before public deployment.**
+Phase 4 adds a persistent, server-isolated giveaway module to Phase 3 security, AutoMod and verified DISBOARD bump rewards. **Validate this branch privately before public deployment.**
 
 ## Local setup
 
@@ -49,8 +49,8 @@ For the existing community layout, an administrator runs `/securitysetup` after 
 | --- | --- |
 | Warn, inspect others' warnings, purge, claim general support tickets | Trial Mod |
 | Timeout/lift timeout, manage tickets | Moderator |
-| Kick, chat revival | Head Moderator |
-| Ban/unban, announcement studio, staff private VC override | Authority |
+| Kick, chat revival, host/end/cancel giveaways | Head Moderator |
+| Ban/unban, announcement studio, staff private VC override, giveaway reroll | Authority |
 | Configuration and warning removal | Actual Discord administrator |
 
 Role IDs restrict bot commands; native Discord permissions and target hierarchy also apply. Discord administrators retain administrative access. Other servers without a configured staff policy use native permissions. Use `/securityrole role tier` to configure local roles (0 removes a mapping), and `/securitypingrole kind role` for bump/revive. Assignable cosmetic and notification roles must be below EDITH and pass permission/overwrite checks. If Bump Pings grants Mention Everyone or Create Invite, opt-in is blocked until an administrator removes those powers; preserve the intended bump-channel access. Existing role assignments are not removed automatically.
@@ -77,6 +77,29 @@ Each verified bump awards 200 base XP (existing 1.5x server booster multiplier a
 
 Use `/serverconfig bump #channel` to choose the existing reminder channel if security setup did not map it. EDITH sends reminders roughly 15 minutes before and when the two-hour window reopens, at one-minute resolution; only the configured Bump Pings role is mentioned. An unconfigured server receives reminders in the last confirmed bump channel, not a random channel. Failed sends are retried. The bot must be online and able to read DISBOARD's public response and send embeds in the reminder channel; it does not reconstruct bumps while offline. On deployment sync global commands so EDITH's old slash `/bump` disappears. Validate a real successful DISBOARD response in a test server before production.
 
+## Phase 4 — Giveaways
+
+The giveaway module does not create channels or change roles. The Chill-Verse profile resolves the existing giveaway channel via `/securitysetup` or configure explicitly with `/serverconfig giveaways #giveaways`. On other servers, an unconfigured giveaway channel resolves to a uniquely named giveaways channel or the invoking text channel. An explicitly disabled or missing configured destination fails closed. A permitted host can explicitly choose another local text channel, except the operator backup vault.
+
+| Slash command | Prefix alias | Function |
+| --- | --- | --- |
+| `/giveawaystart` | `.gstart` | Start a free-entry giveaway |
+| `/giveawayend` | `.gend` | End early and select winners |
+| `/giveawaycancel` | `.gcancel` | Cancel before the closing deadline |
+| `/giveawayreroll` | `.greroll` | Draw additional eligible winners, excluding all prior winners |
+| `/giveawaylist` | `.glist` | List visible active giveaways |
+| `/giveawayinfo` | `.ginfo` | Inspect a visible giveaway and recent draw history |
+
+Full command names work for both prefixes and slash commands. Example: `.gstart 2h 2 "Community prize"`. Slash commands expose optional role, minimum EDITH level, minimum server membership days and destination channel without needing positional placeholder arguments. The giveaway message ID in the footer is the ID used by management commands.
+
+Head Moderator+ may host, end or cancel; Authority+ may reroll (when configured with the Phase 3 staff policy). Native Manage Messages, local channel view/send permissions and the actual Discord administrator override apply. Unconfigured servers use native permissions. Staff actions are privately logged where the guild has a valid private audit channel. Prefix command results are sent by DM to avoid revealing private-channel giveaway information; slash results are ephemeral.
+
+Members use persistent Join/Leave buttons. Each giveaway has one free entry per current human member; hosts and bots are excluded. Eligibility is checked at entry and again at draw or reroll using current membership, required role, server join date and server-specific EDITH level. A cryptographically strong random sampler selects distinct winners. If fewer eligible members enter than requested, only eligible members can win. Rerolls preserve prior winners and draw history; they do not revoke prizes or reselect anyone already drawn. Staff fulfill prizes manually; EDITH does not take payments or distribute purchases.
+
+Giveaways last 1 minute to 30 days, allow 1–20 winner slots, up to 10 simultaneous open/closing giveaways per guild, up to 10,000 entries per giveaway and up to 20 rerolls. All state, entries, eligibility criteria, close actor, draw history and pending announcements are stored in the existing SQLite database. Entries close atomically at the deadline or early closure. The background worker checks due giveaways and refreshes counts every 30 seconds under normal load, including after downtime. Restart during a draw is recoverable, and the database prevents duplicate draws and winners. A failed Discord member lookup delays the draw rather than excluding potentially eligible members.
+
+EDITH needs View Channel, Send Messages and Embed Links (and access to the giveaway message). It refreshes the original giveaway message, disables entry buttons when closed and sends winner announcements mentioning only the selected users. Delivery failure is retried; a crash between successfully posting a winner announcement and saving its delivery marker may repeat the announcement, but not the draw. Deleted channels or missing permissions can prevent delivery until restored. Test actual Discord button interactions, message visibility, and a short test giveaway before opening to the public.
+
 ## Remaining work
 
-The giveaway system, dashboard, AI assistant and UI redesign remain planned. Test live Discord permissions, command interactions, production migration, log audience, and scalability with a separate private test bot before public deployment.
+The AI assistant, dashboard and UI redesign remain planned. Test live Discord permissions, command interactions, production migration, log audience, and scalability with a separate private test bot before public deployment.

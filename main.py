@@ -44,6 +44,7 @@ async def generate_command_directory_embed(bot: commands.Bot, guild: discord.Gui
 
     cog_branding = {
         "Leveling": ("🎮 Progression & Leveling", "Track XP, voice minutes, and rank milestones"),
+        "Giveaways": ("🎉 Giveaways", "Host, enter and manage server-local giveaways"),
         "Bumping": ("🚀 Server Bump Engine", "DISBOARD reminders, verified bump XP and streaks"),
         "AFK": ("💤 AFK & Away Protocols", "Custom auto-responder away messages and nickname prefixes"),
         "Moderation": ("🛡️ Staff Moderation & Sanctions", "Infraction management, timeouts, kicks, and bans"),
