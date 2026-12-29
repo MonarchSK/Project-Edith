@@ -11,6 +11,7 @@ import tempfile
 from core.schema import BASE_SCHEMA
 from core.bump_rewards import init_bump_schema
 from core.giveaway_store import init_giveaway_schema
+from core.ai_store import init_ai_schema
 from core.guild_migration import migrate_guild_schema
 
 SCHEMA_VERSION = 2
@@ -67,6 +68,7 @@ def initialize_database(path: str | Path, legacy_guild_id: int = 0) -> None:
             migrate_guild_schema(conn, version, legacy_guild_id)
             init_bump_schema(conn)
             init_giveaway_schema(conn)
+            init_ai_schema(conn)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             conn.commit()
         except BaseException:

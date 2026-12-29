@@ -18,13 +18,13 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
             async with bot:
                 with patch.object(bot.tree, "sync", new=AsyncMock(return_value=[])):
                     await bot.setup_hook()
-                    self.assertEqual(len(bot.cogs), 22)
+                    self.assertEqual(len(bot.cogs), 23)
                     self.assertTrue(all(v == "OK" for v in bot.cog_load_status.values()))
                     self.assertIsNotNone(bot.guild_settings)
-                    for name in ("help", "sync", "rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo"):
+                    for name in ("help", "sync", "rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo"):
                         self.assertIsNotNone(bot.get_command(name), name)
                     names = {command.name for command in bot.tree.get_commands()}
-                    self.assertTrue({"rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo"}.issubset(names))
+                    self.assertTrue({"rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo"}.issubset(names))
                     self.assertNotIn("bump", names)
                     self.assertIsNotNone(bot.get_command("bump"))
                     # Exercise real cog database paths for the same member in two guilds.

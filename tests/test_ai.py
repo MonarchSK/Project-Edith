@@ -1,0 +1,231 @@
+"""AI quota, memory, privacy and provider integration tests; no external API calls."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime,timezone
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+import discord
+
+from core.ai_service import AIConfig, AIService, AIProviderError, AIContentBlocked, ConversationMemory
+from core.ai_store import AIUsage
+from core.database import initialize_database
+from cogs.ai_assistant import AIAssistant
+
+
+class QuotaTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path=Path(self.tmp.name)/"test.db"
+        initialize_database(self.path)
+        self.store=AIUsage(self.path)
+        self.now=100000
+
+    def reserve(self,guild=1,user=2,now=None,**kwargs):
+        opts=dict(global_limit=3,guild_limit=2,user_limit=1,cooldown=20,
+                  now=self.now if now is None else now)
+        opts.update(kwargs)
+        return self.store.reserve(guild,user,**opts)
+
+    def test_user_guild_global_limits_restart(self):
+        self.assertEqual(self.reserve(),"ok")
+        self.assertEqual(self.reserve(now=self.now+1),"cooldown")
+        self.assertEqual(self.reserve(now=self.now+21),"user")
+        self.assertEqual(self.reserve(user=3),"ok")
+        self.assertEqual(self.reserve(user=4),"guild")
+        self.assertEqual(self.reserve(guild=10,user=2),"ok")
+        self.assertEqual(self.reserve(guild=20,user=2),"global")
+        initialize_database(self.path)
+        restarted=AIUsage(self.path)
+        self.assertEqual(restarted.usage(1,2,self.now),(1,2))
+        self.assertEqual(restarted.usage(10,2,self.now),(1,1))
+        self.assertEqual(restarted.usage(20,2,self.now),(0,0))
+
+    def test_concurrent_global_cap(self):
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            results=list(pool.map(lambda u:self.reserve(guild=u,user=u),range(1,11)))
+        self.assertEqual(results.count("ok"),3)
+        self.assertEqual(results.count("global"),7)
+
+    def test_utc_reset_and_cooldown_across_midnight(self):
+        t=int(datetime(2026,12,29,23,59,55,tzinfo=timezone.utc).timestamp())
+        self.assertEqual(self.reserve(now=t),"ok")
+        self.assertEqual(self.reserve(now=t+10),"cooldown")
+        self.assertEqual(self.reserve(now=t+25),"ok")
+        self.assertEqual(self.store.usage(1,2,t+25),(1,1))
+
+
+class MemoryTests(unittest.TestCase):
+    def test_visibility_guild_member_and_channel_isolated(self):
+        m=ConversationMemory()
+        key=(1,10,5,True)
+        m.remember(key,"private","answer",now=100)
+        self.assertEqual(m.get(key,101),[("user","private"),("assistant","answer")])
+        for other in [(1,10,5,False),(1,11,5,True),(2,10,5,True),(1,10,6,True)]:
+            self.assertEqual(m.get(other,101),[])
+        m.clear(2,5)
+        self.assertTrue(m.get(key,101))
+        m.clear(1,5)
+        self.assertFalse(m.get(key,101))
+
+    def test_expiry_and_capacity(self):
+        m=ConversationMemory(max_sessions=2,ttl=15,max_turns=1,max_chars=100)
+        a=(1,10,5,True);b=(1,10,6,True);c=(1,10,7,True)
+        m.remember(a,"old","answer",1)
+        m.remember(a,"new","new answer",2)
+        self.assertEqual(m.get(a,3),[("user","new"),("assistant","new answer")])
+        m.remember(b,"b","answer",3)
+        m.remember(c,"c","answer",4)
+        self.assertFalse(m.get(a,4))
+        self.assertFalse(m.get(b,19))
+        self.assertFalse(m.get(c,19))
+
+
+def response(text="Hello from EDITH"):
+    return {"status":"completed","output":[{"type":"reasoning","summary":[]},
+        {"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}]}
+
+SAFE={"results":[{"flagged":False}]}
+
+
+class ProviderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_explicit_prompt_payload_only_and_safety_checks(self):
+        service=AIService(AIConfig(enabled=True,api_key="dummy-test-only"))
+        service._post=AsyncMock(side_effect=[SAFE,response(),SAFE])
+        answer=await service.answer("question",[("user","earlier"),("assistant","earlier answer")])
+        self.assertEqual(answer,"Hello from EDITH")
+        calls=service._post.await_args_list
+        self.assertEqual([c.args[1] for c in calls],["/moderations","/responses","/moderations"])
+        payload=calls[1].args[2]
+        self.assertFalse(payload["store"])
+        self.assertEqual(payload["input"],[{"role":"user","content":"earlier"},{"role":"assistant","content":"earlier answer"},{"role":"user","content":"question"}])
+        self.assertNotIn("tools",payload)
+        self.assertNotIn("dummy-test-only",str(payload))
+        self.assertLessEqual(payload["max_output_tokens"],650)
+
+    async def test_flagged_input_skips_generation_and_flagged_output_blocked(self):
+        service=AIService(AIConfig(enabled=True,api_key="test"))
+        service._post=AsyncMock(return_value={"results":[{"flagged":True}]})
+        with self.assertRaises(AIContentBlocked):
+            await service.answer("question",[])
+        self.assertEqual(service._post.await_count,1)
+        service._post=AsyncMock(side_effect=[SAFE,response(),{"results":[{"flagged":True}]}])
+        with self.assertRaises(AIContentBlocked):
+            await service.answer("question",[])
+        self.assertEqual(service._post.await_count,3)
+
+    async def test_failed_moderation_or_generation_fails_closed(self):
+        service=AIService(AIConfig(enabled=True,api_key="test"))
+        service._post=AsyncMock(return_value={})
+        with self.assertRaises(AIProviderError):
+            await service.answer("question",[])
+        self.assertEqual(service._post.await_count,1)
+        service._post=AsyncMock(side_effect=[SAFE,{"status":"failed"}])
+        with self.assertRaises(AIProviderError):
+            await service.answer("question",[])
+        self.assertEqual(service._post.await_count,2)
+
+    async def test_disabled_provider_and_invalid_limits(self):
+        service=AIService(AIConfig())
+        service._post=AsyncMock()
+        with self.assertRaises(AIProviderError):
+            await service.answer("question",[])
+        service._post.assert_not_awaited()
+        with patch.dict("os.environ",{"EDITH_AI_ENABLED":"1","OPENAI_API_KEY":"secret","AI_GLOBAL_DAILY_LIMIT":"oops"},clear=True):
+            self.assertFalse(AIConfig.from_env().ready)
+        self.assertNotIn("supersecret",repr(AIConfig(api_key="supersecret")))
+
+
+class CogTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path=Path(self.tmp.name)/"test.db"
+        initialize_database(self.path)
+        self.cog=AIAssistant.__new__(AIAssistant)
+        self.cog.config=AIConfig(enabled=True,api_key="dummy",cooldown=20)
+        self.cog.service=SimpleNamespace(answer=AsyncMock(return_value="Safe answer"))
+        self.cog.usage=AIUsage(self.path)
+        self.cog.memory=ConversationMemory()
+        self.cog.active={}
+        self.cog.invalidated=set()
+        self.guild=SimpleNamespace(id=1)
+        self.channel=MagicMock(spec=discord.TextChannel)
+        self.channel.guild=self.guild;self.channel.id=20
+        self.channel.permissions_for.return_value=discord.Permissions(view_channel=True,send_messages=True)
+        self.member=MagicMock(spec=discord.Member)
+        self.member.guild=self.guild;self.member.id=30;self.member.bot=False
+        self.settings={"ai_enabled":True,"ai_memory":True,"ai_mode":"mentions"}
+        async def setting(guild,key,default=None):
+            return self.settings.get(key,default)
+        self.cog.bot=SimpleNamespace(guild_settings=SimpleNamespace(get=AsyncMock(side_effect=setting)),
+            user=SimpleNamespace(id=100),get_context=AsyncMock(return_value=SimpleNamespace(valid=False)))
+
+    async def ask(self,question="hello",private=True):
+        send=AsyncMock()
+        with patch("cogs.ai_assistant.configured_channel",new=AsyncMock(return_value=self.channel)):
+            await self.cog.handle_question(self.guild,self.channel,self.member,question,private,send)
+        return send
+
+    async def test_ai_off_and_wrong_channel_do_not_charge_or_forward(self):
+        self.settings["ai_enabled"]=False
+        await self.ask()
+        self.cog.service.answer.assert_not_awaited()
+        self.settings["ai_enabled"]=True
+        wrong=MagicMock(spec=discord.TextChannel);wrong.guild=self.guild;wrong.id=21
+        send=AsyncMock()
+        with patch("cogs.ai_assistant.configured_channel",new=AsyncMock(return_value=self.channel)):
+            await self.cog.handle_question(self.guild,wrong,self.member,"hello",False,send)
+        self.cog.service.answer.assert_not_awaited()
+        self.assertEqual(self.cog.usage.usage(1,30),(0,0))
+
+    async def test_secret_blocked_before_quota(self):
+        await self.ask("my key is sk-1234567890123456789012345")
+        self.cog.service.answer.assert_not_awaited()
+        self.assertEqual(self.cog.usage.usage(1,30),(0,0))
+
+    async def test_private_history_not_sent_publicly(self):
+        self.cog.memory.remember((1,20,30,True),"private question","private answer")
+        sent=await self.ask("public question",private=False)
+        self.cog.service.answer.assert_awaited_once_with("public question",[])
+        embed=sent.await_args.kwargs["embed"]
+        self.assertEqual(embed.description,"Safe answer")
+        self.assertEqual(self.cog.usage.usage(1,30),(1,1))
+        self.assertEqual(self.cog.memory.get((1,20,30,False)),[("user","public question"),("assistant","Safe answer")])
+
+    async def test_clear_during_inflight_does_not_restore_context(self):
+        entered=asyncio.Event()
+        release=asyncio.Event()
+        async def answer(*args):
+            entered.set()
+            await release.wait()
+            return "answer"
+        self.cog.service.answer.side_effect=answer
+        job=asyncio.create_task(self.ask())
+        await entered.wait()
+        self.cog.clear_memory(1,30)
+        release.set()
+        await job
+        self.assertEqual(self.cog.memory.get((1,20,30,True)),[])
+        self.assertEqual(self.cog.active,{})
+
+    async def test_failed_provider_counts_attempt_and_releases_slot(self):
+        self.cog.service.answer.side_effect=AIProviderError("provider down")
+        send=await self.ask()
+        self.assertIn("unavailable",send.await_args.args[0])
+        self.assertEqual(self.cog.active,{})
+        self.assertEqual(self.cog.usage.usage(1,30),(1,1))
+
+    async def test_ordinary_chat_and_existing_mention_commands_not_forwarded(self):
+        msg=SimpleNamespace(guild=self.guild,channel=self.channel,author=self.member,
+            content="ordinary chat",webhook_id=None,reply=AsyncMock())
+        with patch("cogs.ai_assistant.configured_channel",new=AsyncMock(return_value=self.channel)):
+            await self.cog.on_message(msg)
+            msg.content="<@100> help"
+            self.cog.bot.get_context.return_value=SimpleNamespace(valid=True)
+            await self.cog.on_message(msg)
+        self.cog.service.answer.assert_not_awaited()
+        self.assertEqual(self.cog.usage.usage(1,30),(0,0))

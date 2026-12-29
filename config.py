@@ -41,6 +41,7 @@ TICKET_LOGS_CHANNEL_ID = get_env_int("TICKET_LOGS_CHANNEL_ID", 0)
 BOT_ERRORS_CHANNEL_ID = get_env_int("BOT_ERRORS_CHANNEL_ID", 0)
 WELCOME_CHANNEL_ID = get_env_int("WELCOME_CHANNEL_ID", 0)
 TICKET_CATEGORY_ID = get_env_int("TICKET_CATEGORY_ID", 0)
+AI_CHANNEL_ID = get_env_int("AI_CHANNEL_ID", 0)
 
 # =====================================================================
 # Staff Roles & Authority Permissions
