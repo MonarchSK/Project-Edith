@@ -44,6 +44,7 @@ async def generate_command_directory_embed(bot: commands.Bot, guild: discord.Gui
 
     cog_branding = {
         "Leveling": ("🎮 Progression & Leveling", "Track XP, voice minutes, and rank milestones"),
+        "WebDashboard": ("Web Dashboard", "Administrator-only Discord sign-in dashboard"),
         "AIAssistant": ("EDITH AI", "Opt-in AI chat with private context and usage controls"),
         "Giveaways": ("🎉 Giveaways", "Host, enter and manage server-local giveaways"),
         "Bumping": ("🚀 Server Bump Engine", "DISBOARD reminders, verified bump XP and streaks"),

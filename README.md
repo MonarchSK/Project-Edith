@@ -1,6 +1,6 @@
 # Project EDITH — 2.0 development
 
-Phase 5 adds an optional, server-isolated AI assistant to Phase 4 giveaways, Phase 3 security, AutoMod and verified DISBOARD bump rewards. **Validate this branch privately before public deployment.**
+Phase 6 adds the optional EDITH administrator web dashboard to Phase 5 AI, Phase 4 giveaways, Phase 3 security, AutoMod and verified DISBOARD bump rewards. **Validate this branch privately before public deployment.**
 
 ## Local setup
 
@@ -139,6 +139,44 @@ EDITH sends the explicit question and, when enabled, only up to three previous t
 
 Run the offline tests, then test in a private Discord server with a configured API key, low request limits and a small prompt. No live API call or deployment is performed by the tests.
 
+## Phase 6 — Web dashboard
+
+An optional, minimal dark web dashboard runs in the same Python process as EDITH using aiohttp. It uses the existing SQLite database, never creates a second bot, and is disabled by default. Server administrators sign in through Discord OAuth2 using `identify guilds`; the dashboard intersects Discord's current administrator permissions with the guilds EDITH is in and independently rechecks the member using the bot before each protected read or write. The operator backup-vault guild is excluded. No anonymous server access, bot token, OpenAI key, private message content, confession content, member database export or ticket transcripts are provided by the dashboard.
+
+### Pages and controls
+
+* **Overview:** members, tracked ranks, warnings count, verified bumps, active giveaways, open tickets, daily AI requests, channels and feature status. Bump timing is estimated from the stored timestamp.
+* **General:** custom prefix, reset by leaving it blank.
+* **Channels:** per-server routing for commands, welcome, announcements, confessions, audit, ticket archive/category, bump, AI and giveaways. "Automatic / default" clears an explicit setting; "Not configured" stores the channel-off setting (some legacy features still use local fallbacks). Private log channels must deny the default role, and the global backup vault cannot be selected.
+* **Staff & roles:** choose native or mapped access tiers and existing bump/revive roles. No direct Discord role or channel edits.
+* **AutoMod:** off/monitor/enforce, join raid alerts, invite and link settings. Native Discord AutoMod rules, custom terms and exemptions remain managed through existing tools.
+* **AI assistant:** server enable, command/mention mode, memory and daily limit within operator caps. Requires the operator's configured AI service and an AI channel before enabling.
+* **Giveaways:** recent giveaway status, entry counts, winner slots and links. Create, end, cancel and reroll in Discord.
+* **Activity:** recent dashboard setting changes. A successful change is recorded atomically with the setting update and a private audit-log event is attempted where configured.
+
+This phase does not move moderation or prize fulfillment to the website. Existing prefix/slash commands, native Discord permissions, Bump Pings access commands and member records remain intact. Dashboard edits use the same guild-local keys as the existing bot commands. Review actual private-channel access before choosing a log destination.
+
+### Deploying the dashboard
+
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications), choose the existing EDITH application, copy its Application ID and obtain its OAuth2 client secret. Under OAuth2, add the exact redirect URI `https://YOUR-DASHBOARD-HOST/auth/callback`. Do not create a separate Discord bot or share the client secret.
+2. Configure your hosting service or ignored local `.env`:
+
+```dotenv
+DASHBOARD_ENABLED=1
+DASHBOARD_CLIENT_ID=your_existing_edith_application_id
+DASHBOARD_CLIENT_SECRET=your_private_oauth_client_secret
+DASHBOARD_PUBLIC_URL=https://your-dashboard-host.example
+DASHBOARD_HOST=0.0.0.0
+DASHBOARD_PORT=8080
+```
+
+Use the actual public HTTPS origin, not a placeholder or subpath. Expose the selected HTTP port only behind a trusted HTTPS reverse proxy/hosting service. Set the port to your platform's assigned port or omit `DASHBOARD_PORT` to use `PORT`. For local testing only, use `DASHBOARD_PUBLIC_URL=http://127.0.0.1:8080`, `DASHBOARD_HOST=127.0.0.1`, and register its matching callback. Public plain HTTP is rejected. Invalid configuration or bind failure leaves the main bot operational.
+
+3. Run the existing bot process. Use `/dashboard` (or `.dashboard`) as an administrator to open the dashboard. `/healthz` is a simple readiness endpoint when enabled.
+4. Sign in and select Chill-Verse. Test each settings form in a private guild before opening the dashboard publicly.
+
+OAuth state is random, one-time, and short-lived. Sessions are stored in bounded server RAM for at most one hour, using opaque HttpOnly SameSite cookies (Secure on HTTPS). Session cookies contain no OAuth tokens. Logout and every write require the exact configured origin and a session CSRF token. Settings IDs and allowed values are checked on the server. Views escape untrusted strings, do not use third-party scripts, and send a restrictive content-security policy and no-store headers. The dashboard does not store refresh tokens or persistent access tokens; restart or expiration requires sign-in again. The app disables HTTP access logs to avoid retaining OAuth callback codes; configure your reverse proxy to redact callback query strings, apply request-rate limits, and use TLS. Discord API failures deny access rather than using an old permission snapshot. No hosting account, OAuth secret or DNS is configured by the repository change.
+
 ## Remaining work
 
-The dashboard and UI redesign remain planned. Test live Discord permissions, command interactions, production migration, log audience, and scalability with a separate private test bot before public deployment.
+The final UI redesign, live deployment and production validation remain planned. Test live Discord permissions, command interactions, production migration, log audience, and scalability with a separate private test bot before public deployment.
