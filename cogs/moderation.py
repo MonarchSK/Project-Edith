@@ -120,9 +120,7 @@ class Moderation(commands.Cog):
                         break
 
             if not channel:
-                log_id = int(os.getenv("AUDIT_LOGS_CHANNEL_ID", getattr(config, "AUDIT_LOGS_CHANNEL_ID", 0))) or int(
-                    os.getenv("TICKET_LOGS_CHANNEL_ID", getattr(config, "TICKET_LOGS_CHANNEL_ID", 0))
-                )
+                log_id = config.AUDIT_LOGS_CHANNEL_ID or config.TICKET_LOGS_CHANNEL_ID
                 if log_id:
                     channel = self.bot.get_channel(log_id)
                     if not channel:
@@ -758,3 +756,4 @@ class Moderation(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Moderation(bot))
+

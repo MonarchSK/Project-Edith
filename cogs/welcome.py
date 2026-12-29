@@ -164,7 +164,7 @@ class Welcome(commands.Cog):
                     pass
 
         # 2. Dispatch arrival greeting to welcome channel
-        welcome_channel_id = int(os.getenv("WELCOME_CHANNEL_ID", getattr(config, "WELCOME_CHANNEL_ID", 0)))
+        welcome_channel_id = config.WELCOME_CHANNEL_ID
         channel = guild.get_channel(welcome_channel_id) if welcome_channel_id else guild.system_channel
         if not channel:
             return
@@ -240,3 +240,4 @@ class Welcome(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Welcome(bot))
+

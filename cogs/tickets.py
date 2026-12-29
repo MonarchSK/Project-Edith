@@ -41,7 +41,7 @@ def sanitize_channel_name(name: str) -> str:
 
 def get_director_log_channel(guild: discord.Guild):
     """Finds the most suitable channel for archiving transcripts."""
-    log_id = int(os.getenv("TICKET_LOGS_CHANNEL_ID", getattr(config, "TICKET_LOGS_CHANNEL_ID", 0)))
+    log_id = config.TICKET_LOGS_CHANNEL_ID
     if log_id:
         chan = guild.get_channel(log_id)
         if chan:
@@ -582,3 +582,4 @@ class Tickets(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Tickets(bot))
+

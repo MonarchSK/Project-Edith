@@ -235,7 +235,7 @@ class Bumping(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        if not message.guild or message.content.startswith((".", ";")):
+        if not message.guild or message.content.startswith(config.COMMAND_PREFIXES):
             return
 
         if message.author.id == DISBOARD_BOT_ID and message.embeds:
@@ -344,3 +344,4 @@ class Bumping(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Bumping(bot))
+

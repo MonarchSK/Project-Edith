@@ -1,11 +1,11 @@
 import os
 import asyncio
-import sqlite3
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 from datetime import datetime, timezone
 import config
+from core.database import create_snapshot
 
 DB_PATH = getattr(config, "DB_PATH", "bot_database.db")
 KEEP_BACKUP_COUNT = 3
@@ -16,6 +16,7 @@ class DiscordMemoryBackup(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.is_dirty = False
+        self.dirty_generation = 0
         self.last_backup_time = 0
         self.backup_lock = asyncio.Lock()
         self.backup_worker_task = None
@@ -33,30 +34,10 @@ class DiscordMemoryBackup(commands.Cog):
         return getattr(self.bot, "db_path", DB_PATH)
 
     def _create_snapshot(self) -> str:
-        active_db = self._get_active_db_path()
-        if not os.path.exists(active_db):
-            raise FileNotFoundError(f"Source database file '{active_db}' does not exist.")
-
-        temp_target = f"temp_backup_{os.getpid()}_{int(datetime.now(timezone.utc).timestamp())}.db"
-        if os.path.exists(temp_target):
-            try:
-                os.remove(temp_target)
-            except Exception:
-                pass
-
-        src = sqlite3.connect(f"file:{active_db}?mode=ro", uri=True, timeout=25.0)
-        dst = sqlite3.connect(temp_target, timeout=25.0)
-        try:
-            with dst:
-                src.backup(dst, pages=100)
-        finally:
-            dst.close()
-            src.close()
-
-        return temp_target
+        return create_snapshot(self._get_active_db_path())
 
     async def get_backup_channel(self) -> discord.TextChannel | None:
-        backup_id = int(os.getenv("BACKUP_CHANNEL_ID", getattr(config, "BACKUP_CHANNEL_ID", 0)))
+        backup_id = config.BACKUP_CHANNEL_ID
         if not backup_id:
             return None
 
@@ -131,6 +112,7 @@ class DiscordMemoryBackup(commands.Cog):
 
             temp_file = None
             try:
+                generation = self.dirty_generation
                 loop = asyncio.get_running_loop()
                 temp_file = await loop.run_in_executor(None, self._create_snapshot)
 
@@ -180,7 +162,7 @@ class DiscordMemoryBackup(commands.Cog):
                     await channel.send(embed=embed, file=discord_file)
 
                 self.last_backup_time = now_utc.timestamp()
-                self.is_dirty = False
+                self.is_dirty = self.dirty_generation != generation
             except Exception as e:
                 err = f"Failed during snapshot creation or upload: {e}"
                 print(f"[BACKUP UPLOAD ERROR] {err}")
@@ -196,6 +178,7 @@ class DiscordMemoryBackup(commands.Cog):
             return True, "Success"
 
     def mark_dirty(self, reason: str = "Database Mutation"):
+        self.dirty_generation += 1
         self.is_dirty = True
 
     async def _debounced_backup_worker(self):
@@ -237,3 +220,4 @@ class DiscordMemoryBackup(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(DiscordMemoryBackup(bot))
+

@@ -24,7 +24,7 @@ class AuditLogs(commands.Cog):
             if cached_chan and isinstance(cached_chan, discord.TextChannel):
                 return cached_chan
 
-        cfg_id = int(os.getenv("AUDIT_LOGS_CHANNEL_ID", getattr(config, "AUDIT_LOGS_CHANNEL_ID", 0)))
+        cfg_id = config.AUDIT_LOGS_CHANNEL_ID
         if cfg_id:
             chan = guild.get_channel(cfg_id)
             if chan and isinstance(chan, discord.TextChannel):
@@ -264,3 +264,4 @@ class AuditLogs(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(AuditLogs(bot))
+

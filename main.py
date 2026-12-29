@@ -9,6 +9,8 @@ from discord import app_commands
 from discord.ext import commands
 from datetime import datetime, timezone
 import config
+from core.database import open_database, restore_database
+from core.settings import GuildSettings
 
 DB_PATH = getattr(config, "DB_PATH", "bot_database.db")
 KEEP_DIAGNOSTIC_REPORTS_COUNT = 3
@@ -23,11 +25,12 @@ def generate_command_directory_embed(bot: commands.Bot, guild: discord.Guild) ->
     """Dynamically builds a scannable directory by reading active commands across loaded cogs."""
     total_commands = len([c for c in bot.commands if not c.hidden])
 
+    prefix_display = " or ".join(f"`{prefix}`" for prefix in config.COMMAND_PREFIXES)
     embed = discord.Embed(
         title="🤖 Project-Edith // Active Command Roster",
         description=(
             f"**Server Scope:** {guild.name}\n"
-            "**Accepted Prefixes:** `.` or `;` | **Slash Commands:** `/`\n"
+            f"**Accepted Prefixes:** {prefix_display} | **Slash Commands:** `/`\n"
             f"**Total Available Directives:** `{total_commands}`\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
         ),
@@ -94,7 +97,7 @@ def generate_command_directory_embed(bot: commands.Bot, guild: discord.Guild) ->
 
 async def resolve_or_create_commands_channel(guild: discord.Guild) -> discord.TextChannel | None:
     """Finds by ID, finds by fuzzy name match, or automatically provisions a #bot-commands channel."""
-    channel_id = int(os.getenv("COMMANDS_CHANNEL_ID", getattr(config, "COMMANDS_CHANNEL_ID", 0)))
+    channel_id = config.COMMANDS_CHANNEL_ID
     if channel_id and channel_id != 0:
         chan = guild.get_channel(channel_id)
         if chan and isinstance(chan, discord.TextChannel):
@@ -219,11 +222,12 @@ async def prune_stale_diagnostic_reports(channel: discord.TextChannel, bot_user:
 class UtilityBot(commands.Bot):
     def __init__(self):
         super().__init__(
-            command_prefix=commands.when_mentioned_or(".", ";"),
+            command_prefix=commands.when_mentioned_or(*config.COMMAND_PREFIXES),
             intents=intents,
             help_command=None
         )
-        self.db: aiosqlite.Connection = None
+        self.db: aiosqlite.Connection | None = None
+        self.guild_settings: GuildSettings | None = None
         self.db_path: str = DB_PATH
         self._extensions_loaded = False
         self._initial_ready_done = False
@@ -240,128 +244,14 @@ class UtilityBot(commands.Bot):
         }
 
     async def restore_database_from_discord(self):
-        backup_id = int(os.getenv("BACKUP_CHANNEL_ID", getattr(config, "BACKUP_CHANNEL_ID", 0)))
-        if not backup_id or backup_id == 0:
-            print("[RESTORE] BACKUP_CHANNEL_ID is unset. Starting clean local database.")
-            self.restore_report["is_fresh"] = True
-            return
-
-        try:
-            channel = self.get_channel(backup_id)
-            if not channel:
-                channel = await self.fetch_channel(backup_id)
-
-            print(f"[RESTORE] Scanning #{channel.name} for persistent backups...")
-
-            async for message in channel.history(limit=50):
-                for attachment in message.attachments:
-                    if attachment.filename.endswith(".db"):
-                        await attachment.save(self.db_path)
-                        size_kb = os.path.getsize(self.db_path) / 1024
-                        self.restore_report = {
-                            "success": True,
-                            "filename": attachment.filename,
-                            "timestamp": message.created_at.strftime("%Y-%m-%d %H:%M:%S UTC"),
-                            "filesize_kb": round(size_kb, 2),
-                            "is_fresh": False,
-                            "error": None
-                        }
-                        print(f"[RESTORE] Restored storage from '{attachment.filename}' ({round(size_kb, 2)} KB)")
-                        return
-        except Exception as e:
-            err_msg = str(e)
-            print(f"[RESTORE ERROR] Could not retrieve snapshot: {err_msg}")
-            self.restore_report["error"] = err_msg
-            return
-
-        print("[RESTORE] No prior backup file found. Initializing clean database.")
-        self.restore_report["is_fresh"] = True
+        self.restore_report = await restore_database(
+            self, self.db_path, config.BACKUP_CHANNEL_ID
+        )
 
     async def setup_hook(self):
         await self.restore_database_from_discord()
-        self.db = await aiosqlite.connect(self.db_path)
-        await self.db.execute("PRAGMA journal_mode=WAL;")
-
-        # Initialize Base Schemas
-        await self.db.execute("""
-            CREATE TABLE IF NOT EXISTS birthdays (
-                user_id INTEGER PRIMARY KEY,
-                user_name TEXT,
-                day INTEGER NOT NULL,
-                month INTEGER NOT NULL
-            )
-        """)
-        await self.db.execute("""
-            CREATE TABLE IF NOT EXISTS confessions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                content TEXT NOT NULL,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        await self.db.execute("""
-            CREATE TABLE IF NOT EXISTS levels (
-                user_id INTEGER PRIMARY KEY,
-                user_name TEXT,
-                xp INTEGER DEFAULT 0,
-                level INTEGER DEFAULT 1,
-                messages_count INTEGER DEFAULT 0,
-                voice_minutes INTEGER DEFAULT 0
-            )
-        """)
-        await self.db.execute("""
-            CREATE TABLE IF NOT EXISTS bump_status (
-                guild_id INTEGER PRIMARY KEY,
-                last_bump_timestamp INTEGER DEFAULT 0,
-                last_bumper_id INTEGER DEFAULT 0,
-                reminder_sent INTEGER DEFAULT 1,
-                last_channel_id INTEGER DEFAULT 0,
-                pre_reminder_sent INTEGER DEFAULT 1
-            )
-        """)
-        await self.db.execute("""
-            CREATE TABLE IF NOT EXISTS revive_status (
-                guild_id INTEGER PRIMARY KEY,
-                last_revive_timestamp INTEGER DEFAULT 0,
-                last_reviver_id INTEGER DEFAULT 0
-            )
-        """)
-        await self.db.execute("""
-            CREATE TABLE IF NOT EXISTS warnings (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                moderator_id INTEGER NOT NULL,
-                reason TEXT NOT NULL,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        await self.db.execute("""
-            CREATE TABLE IF NOT EXISTS afk_users (
-                user_id INTEGER PRIMARY KEY,
-                guild_id INTEGER NOT NULL,
-                reason TEXT DEFAULT 'AFK',
-                timestamp INTEGER NOT NULL,
-                original_nickname TEXT
-            )
-        """)
-        await self.db.execute("""
-            CREATE TABLE IF NOT EXISTS tickets (
-                channel_id INTEGER PRIMARY KEY,
-                guild_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                ticket_type TEXT NOT NULL,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        await self.db.execute("""
-            CREATE TABLE IF NOT EXISTS private_vcs (
-                channel_id INTEGER PRIMARY KEY,
-                guild_id INTEGER NOT NULL,
-                owner_id INTEGER NOT NULL,
-                created_at INTEGER NOT NULL
-            )
-        """)
-        await self.db.commit()
+        self.db = await open_database(self.db_path)
+        self.guild_settings = GuildSettings(self.db)
 
         # Dynamic cog loading with duplicate protection
         if not self._extensions_loaded:
@@ -431,7 +321,7 @@ class UtilityBot(commands.Bot):
                     pass
 
     async def get_or_create_error_log_channel(self, guild: discord.Guild) -> discord.TextChannel | None:
-        err_id = int(os.getenv("BOT_ERRORS_CHANNEL_ID", getattr(config, "BOT_ERRORS_CHANNEL_ID", 0)))
+        err_id = config.BOT_ERRORS_CHANNEL_ID
         if err_id:
             chan = guild.get_channel(err_id)
             if chan and isinstance(chan, discord.TextChannel):
@@ -479,7 +369,7 @@ class UtilityBot(commands.Bot):
             tests.append(("Database Engine", f"❌ FAIL ({e})"))
             overall_healthy = False
 
-        backup_id = int(os.getenv("BACKUP_CHANNEL_ID", getattr(config, "BACKUP_CHANNEL_ID", 0)))
+        backup_id = config.BACKUP_CHANNEL_ID
         if backup_id:
             b_chan = guild.get_channel(backup_id)
             if b_chan and isinstance(b_chan, discord.TextChannel):
@@ -526,6 +416,8 @@ class UtilityBot(commands.Bot):
 
         if self.restore_report["success"]:
             restore_str = f"Restored `{self.restore_report['filename']}` ({self.restore_report['filesize_kb']} KB)"
+        elif self.restore_report.get("local"):
+            restore_str = "Retained existing local database"
         elif self.restore_report["is_fresh"]:
             restore_str = "Initialized clean database"
         else:
@@ -595,13 +487,16 @@ class UtilityBot(commands.Bot):
         await ctx.send(f"⚠️ An error occurred while executing `.{ctx.command}`. Staff has been notified.", delete_after=6)
 
     async def close(self):
-        if self.db:
-            try:
-                await self.db.commit()
-                await self.db.close()
-            except Exception:
-                pass
-        await super().close()
+        try:
+            # Stop cogs and gateway before closing their shared connection.
+            await super().close()
+        finally:
+            if self.db is not None:
+                db, self.db = self.db, None
+                try:
+                    await db.commit()
+                finally:
+                    await db.close()
 
 
 bot = UtilityBot()
@@ -662,3 +557,4 @@ if __name__ == "__main__":
         asyncio.run(main())
     except (KeyboardInterrupt, SystemExit):
         print("[SHUTDOWN] Bot process terminated cleanly.")
+

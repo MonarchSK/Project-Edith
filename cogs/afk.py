@@ -5,6 +5,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 from datetime import datetime, timezone
+import config
 
 DEFAULT_AFK_PRESETS = [
     "Busy studying & cramming for exams 📚",
@@ -143,7 +144,7 @@ class AFK(commands.Cog):
             return
 
         # Block bot prefix commands from clearing or triggering AFK notifications
-        if message.content.startswith((".", ";", "!", "/")):
+        if message.content.startswith((*config.COMMAND_PREFIXES, "!", "/")):
             return
 
         if not hasattr(self.bot, "db") or not self.bot.db:
@@ -223,3 +224,4 @@ class AFK(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(AFK(bot))
+

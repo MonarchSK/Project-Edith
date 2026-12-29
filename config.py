@@ -10,17 +10,21 @@ def get_env_int(key: str, default: int = 0) -> int:
     if not val:
         return default
     try:
-        return int(val)
+        result = int(val)
+        if result < 0:
+            raise ValueError
+        return result
     except ValueError:
-        return default
+        raise ValueError(f"{key} must be a non-negative integer Discord ID") from None
 
 
 # =====================================================================
 # Discord Authentication & Database Configuration
 # =====================================================================
 TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
-DB_PATH = os.getenv("DB_PATH", "bot_database.db").strip()
-DEFAULT_PREFIX = os.getenv("BOT_PREFIX", ".").strip()
+DB_PATH = os.getenv("DB_PATH", "").strip() or "bot_database.db"
+DEFAULT_PREFIX = os.getenv("BOT_PREFIX", "").strip() or "."
+COMMAND_PREFIXES = tuple(dict.fromkeys((DEFAULT_PREFIX, ".", ";")))
 
 # =====================================================================
 # Primary Channel & Category Routing
@@ -67,3 +71,4 @@ COLOR_PALETTE = {
     "Pink": (0xFF69B4, "🌸"),
     "Orange": (0xFF7F00, "🟠")
 }
+

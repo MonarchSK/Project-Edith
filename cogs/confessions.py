@@ -43,7 +43,7 @@ class ConfessionModal(discord.ui.Modal, title="🤫 Anonymous Confession"):
         if backup_cog and hasattr(backup_cog, "mark_dirty"):
             backup_cog.mark_dirty(reason="Anonymous Confession Logged")
 
-        target_channel_id = int(os.getenv("CONFESSION_CHANNEL_ID", getattr(config, "CONFESSION_CHANNEL_ID", 0)))
+        target_channel_id = config.CONFESSION_CHANNEL_ID
         channel = interaction.guild.get_channel(target_channel_id)
         if not channel:
             try:
@@ -144,3 +144,4 @@ class Confessions(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Confessions(bot))
+

@@ -550,7 +550,7 @@ class Leveling(commands.Cog):
         if message.author.bot or not message.guild:
             return
 
-        if message.content.startswith((".", ";", "!", "/")):
+        if message.content.startswith((*config.COMMAND_PREFIXES, "!", "/")):
             return
 
         if not is_mod_exempt(message.author) and has_emoji_spam(message.content):
@@ -728,3 +728,4 @@ class Leveling(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Leveling(bot))
+
