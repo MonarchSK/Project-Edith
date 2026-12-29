@@ -25,7 +25,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIsNotNone(bot.get_command(name), name)
                     names = {command.name for command in bot.tree.get_commands()}
                     self.assertTrue({"rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo"}.issubset(names))
-                    self.assertTrue({"help", "version"}.issubset(names))
+                    self.assertTrue({"help", "version", "terms", "privacy"}.issubset(names))
                     self.assertIsNotNone(bot.get_command("version"))
                     directory_embed = await generate_command_directory_embed(
                         bot, SimpleNamespace(id=1001, name="Chill-Verse"))

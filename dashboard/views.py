@@ -4,6 +4,7 @@ from html import escape
 import discord
 import config
 from core.routing import CHANNEL_FIELDS, private_log_channel
+from . import legal
 
 TABS={"overview":"Overview","general":"General","channels":"Channels","staff":"Staff & roles",
       "automod":"AutoMod","ai":"AI assistant","giveaways":"Giveaways","activity":"Activity"}
@@ -31,7 +32,19 @@ def page(title,body,session=None,sidebar=""):
 <title>{e(title)} · EDITH Dashboard</title><link rel="stylesheet" href="/assets/dashboard.css"></head>
 <body><header class="topbar"><a class="brand" href="/servers">EDITH<span> / Dashboard</span></a>{account}</header>
 <div class="layout{' with-sidebar' if sidebar else ''}">{sidebar}<main>{body}</main></div>
+<footer class="legal-footer"><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a></footer>
 </body></html>'''
+
+
+def legal_page(kind):
+    if kind == "terms":
+        title, body = "Terms of Service", legal.terms_body()
+    elif kind == "privacy":
+        title, body = "Privacy Policy", legal.privacy_body()
+    else:
+        raise ValueError("Unknown legal page")
+    return page(title, f'<article class="panel legal-page"><h1>{e(title)}</h1>'
+                f'<p>EDITH 2.0 · Last updated {e(legal.LAST_UPDATED)}</p>{body}</article>')
 
 
 def login(error=""):

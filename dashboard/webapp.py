@@ -153,7 +153,7 @@ class Dashboard:
     def app(self):
         app=web.Application(middlewares=[self.security_headers],client_max_size=64*1024)
         app.add_routes([
-            web.get("/",self.index),web.get("/login",self.login),web.get("/auth/callback",self.callback),
+            web.get("/",self.index),web.get("/terms",self.terms),web.get("/privacy",self.privacy),web.get("/login",self.login),web.get("/auth/callback",self.callback),
             web.post("/logout",self.logout),web.get("/servers",self.servers),
             web.get(r"/servers/{guild_id:\d+}",self.guild_page),
             web.post(r"/servers/{guild_id:\d+}/settings/{section}",self.save_settings),
@@ -206,6 +206,12 @@ class Dashboard:
         if self.session(request):
             return self.redirect("/servers")
         return self.html(views.login())
+
+    async def terms(self,request):
+        return self.html(views.legal_page("terms"))
+
+    async def privacy(self,request):
+        return self.html(views.legal_page("privacy"))
 
     async def css(self,request):
         return web.Response(text=STATIC.read_text(encoding="utf-8"),content_type="text/css")

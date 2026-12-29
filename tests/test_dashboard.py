@@ -132,6 +132,31 @@ class DashboardWebTests(unittest.IsolatedAsyncioTestCase):
     async def post(self,path,fields,headers=None):
         return await self.client.post(path,data=fields,headers=self.headers if headers is None else headers,allow_redirects=False)
 
+    async def test_public_legal_pages_no_signin_or_private_data(self):
+        with patch.dict("os.environ", {"EDITH_CONTACT_EMAIL":"privacy@example.com"}):
+            for path,title in (("/terms","Terms of Service"),("/privacy","Privacy Policy")):
+                r=await self.get(path,{})
+                self.assertEqual(r.status,200)
+                self.assertEqual(r.content_type,"text/html")
+                body=await r.text()
+                self.assertIn(title,body)
+                self.assertIn("mailto:privacy@example.com",body)
+                self.assertIn('href="/terms"',body)
+                self.assertIn('href="/privacy"',body)
+                self.assertNotIn("TOKEN-NEVER-EXPOSE",body)
+                self.assertNotIn("private-unrelated",body)
+                self.assertNotIn("Unrelated private server",body)
+                self.assertEqual(r.headers["Cache-Control"],"no-store")
+        self.oauth.admin_guilds.assert_not_awaited()
+        self.assertEqual((await self.get("/servers",{})).status,303)
+
+    async def test_contact_is_not_an_arbitrary_html_or_url(self):
+        with patch.dict("os.environ", {"EDITH_CONTACT_EMAIL":'bad"><script>alert(1)</script>'}):
+            body=await (await self.get("/privacy",{})).text()
+            self.assertNotIn("<script>",body)
+            self.assertNotIn("mailto:",body)
+            self.assertIn("before public launch",body)
+
     async def test_unauthenticated_access_and_server_intersection(self):
         r=await self.get("/servers",{})
         self.assertEqual(r.status,303)

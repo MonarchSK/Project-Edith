@@ -25,6 +25,7 @@ This candidate completes the seven development phases. It is not a production de
 - [ ] Exercise AutoMod in monitor mode before enforcement. Confirm the intended staff tiers and private logs. Test music alongside existing music bots, rank/XP, tickets, birthdays, welcome, and Chat Revive. Test real voice and audio dependencies on the host.
 - [ ] Test a short giveaway with eligible/noneligible members, restart recovery, end, cancellation and reroll; confirm isolation in a second server.
 - [ ] Keep AI and dashboard off until explicitly configured. For AI, use low limits and check live API access/billing, privacy and channel restrictions. For dashboard, configure OAuth redirect, HTTPS, secrets and rate limiting; validate administrator access, revocation, forms and mobile/desktop rendering in a real browser.
+- [ ] Configure a public operator-monitored `EDITH_CONTACT_EMAIL`; review the privacy and terms notices, establish a private data-request workflow for the database, logs, backups and providers, verify encryption at rest and provider agreements, and test both unauthenticated HTTPS legal pages. Add the real URLs to Discord before requesting App Discovery.
 - [ ] Check backup and restore on a copy. Record service logs and health during staged rollout; monitor database growth and API rate limits before inviting public servers.
 
 ## Rollback

@@ -184,3 +184,12 @@ EDITH 2.0 release candidate 1 introduces consistent text-first notifications and
 Startup no longer creates command or diagnostic channels automatically. Configure existing destinations with `/serverconfig`; use the administrator-only `.updatepanel` to refresh the directory or explicitly create a command channel when unconfigured. Existing command roster posts are recognized and refreshed.
 
 See [RELEASE.md](RELEASE.md) for the pre-deployment checklist, migration validation and rollback steps. Live deployment, real Discord integration tests, dashboard browser validation and production readiness are still pending.
+
+
+## Public Terms of Service and Privacy Policy
+
+The dashboard publishes `/terms` and `/privacy` without sign-in and links both notices from every page. In Discord, `/terms`, `/privacy` and their prefix equivalents provide the public links when the dashboard is running. These pages do not expose guild settings, session data or database records.
+
+Before public launch, set `EDITH_CONTACT_EMAIL` to an operator-monitored email address intended for public display. Review and approve the notices, including the actual hosting provider, data retention and third-party processing arrangements. No contact email or live domain is hard-coded. When the dashboard is deployed over HTTPS, copy its actual origin plus `/terms` and `/privacy` into the Discord Developer Portal. The links do not work when the dashboard is stopped or disabled.
+
+The notices describe the current code, not a guarantee of legal compliance. The operator must establish and test a private identity-verification and data-access/correction/deletion workflow, including SQLite records, Discord logs, operator backups and service-provider copies. Check for encryption at rest, service-provider agreements, applicable international transfers and applicable local legal obligations; adjust the notice and actual retention controls accordingly. Do not enable App Discovery until the operator has reviewed the policies and fulfilled these requirements. See [Discord Developer Terms](https://support-dev.discord.com/hc/en-us/articles/8562894815383-Discord-Developer-Terms-of-Service) and [Discord Developer Policy](https://support-dev.discord.com/hc/en-us/articles/8563934450327-Discord-Developer-Policy).

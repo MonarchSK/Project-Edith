@@ -3,6 +3,7 @@ from discord import app_commands,AllowedMentions
 from discord.ext import commands
 from dashboard.auth import DashboardConfig
 from dashboard.webapp import Dashboard
+from dashboard.legal import contact_email
 
 
 class WebDashboard(commands.Cog):
@@ -41,6 +42,27 @@ class WebDashboard(commands.Cog):
                 ephemeral=True,allowed_mentions=AllowedMentions.none())
         await ctx.send(f"EDITH Dashboard: {self.service.config.public_url}/servers",
             ephemeral=True,allowed_mentions=AllowedMentions.none())
+
+
+    async def send_legal(self,ctx,path,label):
+        if self.service:
+            text=f"EDITH {label}: {self.service.config.public_url}/{path}"
+        else:
+            text=f"EDITH {label} is not yet published on the dashboard."
+            email=contact_email()
+            if email:
+                text+=f" Contact the operator privately at {email}."
+        await ctx.send(text,ephemeral=True,allowed_mentions=AllowedMentions.none())
+
+    @commands.hybrid_command(name="terms",description="Read EDITH's public Terms of Service.")
+    @commands.guild_only()
+    async def terms(self,ctx):
+        await self.send_legal(ctx,"terms","Terms of Service")
+
+    @commands.hybrid_command(name="privacy",description="Read EDITH's Privacy Policy and data request contact.")
+    @commands.guild_only()
+    async def privacy(self,ctx):
+        await self.send_legal(ctx,"privacy","Privacy Policy")
 
 
 async def setup(bot):
