@@ -73,7 +73,7 @@ class GiveawayCreateModal(discord.ui.Modal, title="Create giveaway"):
         if (not interaction.guild or interaction.guild.id != self.guild_id
                 or interaction.user.id != self.user_id or is_backup_channel(interaction.channel)):
             return await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
-        destination = await self.cog.resolve_destination(interaction, None)
+        destination = await self.cog.resolve_panel_destination(interaction)
         if (not destination or destination.id != self.destination_id
                 or not await self.cog.can_manage(interaction.user, destination)):
             return await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
@@ -99,7 +99,7 @@ class GiveawayCreateView(discord.ui.View):
     async def create(self, interaction, button):
         if not interaction.guild or is_backup_channel(interaction.channel):
             return await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
-        destination = await self.cog.resolve_destination(interaction, None)
+        destination = await self.cog.resolve_panel_destination(interaction)
         if not await self.cog.can_manage(interaction.user, destination):
             return await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
         await interaction.response.send_modal(GiveawayCreateModal(
@@ -186,6 +186,14 @@ class Giveaways(commands.Cog):
         if stored is not None:
             return await configured_channel(self.bot,ctx.guild,"giveaways")
         return channel_match(ctx.guild,"giveaways","giveaways") or (ctx.channel if isinstance(ctx.channel,discord.TextChannel) else None)
+
+    async def resolve_panel_destination(self, interaction):
+        """The persistent control must create in the channel where it is dispatched."""
+        dispatcher=self.bot.get_cog("PanelDispatch")
+        if not dispatcher or not interaction.guild or is_backup_channel(interaction.channel):
+            return None
+        channel=await dispatcher.target(interaction.guild,"giveaways")
+        return channel if channel and interaction.channel and channel.id==interaction.channel.id else None
 
     async def handle_entry(self,interaction,join):
         await interaction.response.defer(ephemeral=True)
@@ -279,6 +287,38 @@ class Giveaways(commands.Cog):
                 await ctx.author.send(message,allowed_mentions=NO_MENTIONS)
             except discord.HTTPException:
                 await ctx.send("Enable DMs or use the slash command for a private response.",allowed_mentions=NO_MENTIONS)
+
+    @commands.hybrid_command(name="giveawaypanel",description="Staff: restore or refresh the giveaway creation panel.")
+    @commands.guild_only()
+    async def giveawaypanel(self,ctx,channel:discord.TextChannel=None):
+        """Refresh the existing panel; administrators may explicitly repair its destination."""
+        from cogs.panel_dispatch import permitted
+        if (is_backup_channel(ctx.channel) or dedicated_backup_guild(ctx.guild.id)
+                or not await allowed(self.bot,ctx.author,"giveaway_manage")):
+            return await self.respond(ctx,STAFF_ONLY)
+        if channel is not None and not ctx.author.guild_permissions.administrator:
+            return await self.respond(ctx,"Only a server administrator can select a new giveaway channel. Run /giveawaypanel without a channel.")
+        dispatcher=self.bot.get_cog("PanelDispatch")
+        if not dispatcher:
+            return await self.respond(ctx,"Panel dispatcher is unavailable.")
+        await ctx.defer(ephemeral=True)
+        async with dispatcher.locks[ctx.guild.id]:
+            destination=channel or await dispatcher.target(ctx.guild,"giveaways")
+            if destination is None:
+                return await self.respond(ctx,"No giveaway channel is configured. An administrator can run /giveawaypanel channel:#giveaways.")
+            if not permitted(destination,ctx.guild):
+                return await self.respond(ctx,"EDITH needs View Channel, Send Messages, Embed Links and Read Message History in the chosen giveaway channel.")
+            if not await self.can_manage(ctx.author,destination):
+                return await self.respond(ctx,STAFF_ONLY)
+            try:
+                action=await dispatcher.upsert(ctx.guild,destination,"giveaways",giveaway_panel_embed(),self.create_view)
+                if channel is not None:
+                    await self.bot.guild_settings.set_many(ctx.guild.id,{"giveaways":destination.id,"panel_target_giveaways":destination.id,
+                        "giveaway_panel_route_repaired_v1":True})
+                dispatcher.dirty()
+            except discord.HTTPException:
+                return await self.respond(ctx,"Discord rejected the panel update. Check EDITH's channel permissions and try again.")
+        await self.respond(ctx,f"Giveaway panel {action} in {destination.mention}.")
 
     @commands.hybrid_command(name="giveawaystart",aliases=["gstart"],description="Host a free-entry giveaway in this server.")
     @commands.guild_only()

@@ -114,6 +114,7 @@ class PanelDispatch(commands.Cog):
             return
         s = self.bot.guild_settings
         if await s.get(guild.id, "auto_panels_initialized", False):
+            await self.repair_giveaway_route(guild)
             return
         values = {"auto_panels": True, "role_autosetup": True, "rolehub_enabled": True,
                   "auto_panels_initialized": True, "auto_panels_registration_pending": True}
@@ -130,6 +131,31 @@ class PanelDispatch(commands.Cog):
                     values[field] = channel.id
         await s.set_many(guild.id, values)
         self.dirty()
+        await self.repair_giveaway_route(guild)
+
+    async def repair_giveaway_route(self, guild):
+        """One-time owner-requested recovery for the original guild only."""
+        if not legacy(guild) or not await self.enabled(guild):
+            return False
+        s = self.bot.guild_settings
+        if await s.get(guild.id, "giveaway_panel_route_repaired_v1", False):
+            return False
+        current = await self.target(guild, "giveaways")
+        if current is not None:
+            # Never route around an existing channel with insufficient permissions.
+            if not permitted(current, guild):
+                return False
+            await s.set_many(guild.id, {"giveaway_panel_route_repaired_v1": True})
+            self.dirty()
+            return False
+        candidate = await configured_channel(self.bot, guild, "giveaways") or find_channel(guild, TARGETS["giveaways"])
+        if not permitted(candidate, guild):
+            return False
+        await s.set_many(guild.id, {"giveaways": candidate.id, "panel_target_giveaways": candidate.id,
+                                    "giveaway_panel_route_repaired_v1": True})
+        self.dirty()
+        print(f"[AUTO-DISPATCH {guild.id}] Restored giveaway route to #{candidate.name}")
+        return True
 
     def dirty(self):
         backup = self.bot.get_cog("DiscordMemoryBackup")
@@ -259,8 +285,10 @@ class PanelDispatch(commands.Cog):
             for key in TARGETS:
                 try:
                     channel = await self.target(guild, key)
-                    if not permitted(channel, guild):
-                        result = "skipped (no safe accessible target)"
+                    if channel is None:
+                        result = "skipped (no configured or uniquely named target)"
+                    elif not permitted(channel, guild):
+                        result = "skipped (unsafe target or missing bot channel permissions)"
                     else:
                         content = await self.content(guild, key)
                         result = (f"{await self.upsert(guild, channel, key, *content)} in #{channel.name}"

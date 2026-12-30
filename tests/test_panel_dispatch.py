@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import config
@@ -55,6 +55,37 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         embed,result_view=await self.cog.content(guild,"giveaways")
         self.assertEqual(embed.title,GIVEAWAY_PANEL_TITLE)
         self.assertIs(result_view,view)
+
+    async def test_legacy_giveaway_route_repair_is_one_time_and_local(self):
+        guild=SimpleNamespace(id=123,me=object())
+        channel=MagicMock(spec=discord.TextChannel)
+        channel.id=17; channel.guild=guild; channel.name="🎁・giveaways"
+        channel.permissions_for.return_value=discord.Permissions(view_channel=True,send_messages=True,embed_links=True,read_message_history=True)
+        guild.text_channels=[channel]
+        guild.get_channel=lambda cid:channel if cid==17 else None
+        self.settings.data[(123,"giveaways")]=999
+        self.settings.data[(123,"panel_target_giveaways")]=0
+        with patch.object(config,"LEGACY_GUILD_ID",123),patch.object(config,"OPERATOR_BACKUP_GUILD_ID",456):
+            self.assertTrue(await self.cog.repair_giveaway_route(guild))
+            self.assertEqual(await self.settings.get(123,"giveaways"),17)
+            self.assertEqual(await self.settings.get(123,"panel_target_giveaways"),17)
+            self.settings.data[(123,"panel_target_giveaways")]=0
+            self.assertFalse(await self.cog.repair_giveaway_route(guild))
+            self.assertEqual(await self.settings.get(123,"panel_target_giveaways"),0)
+            other=SimpleNamespace(id=789)
+            self.assertFalse(await self.cog.repair_giveaway_route(other))
+
+    async def test_legacy_giveaway_repair_preserves_valid_but_inaccessible_target(self):
+        guild=SimpleNamespace(id=123,me=object())
+        channel=MagicMock(spec=discord.TextChannel)
+        channel.id=19; channel.guild=guild
+        channel.permissions_for.return_value=discord.Permissions.none()
+        guild.get_channel=lambda cid:channel if cid==19 else None
+        guild.text_channels=[]
+        self.settings.data[(123,"giveaways")]=19
+        with patch.object(config,"LEGACY_GUILD_ID",123):
+            self.assertFalse(await self.cog.repair_giveaway_route(guild))
+            self.assertEqual(await self.settings.get(123,"giveaways"),19)
 
     async def test_competition_panel_routes_to_existing_channel(self):
         from cogs.competitions import HUB_TITLE

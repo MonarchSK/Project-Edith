@@ -170,7 +170,7 @@ class GiveawayIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_create_panel_access_and_revoked_role(self):
         self.channel.permissions_for.return_value=discord.Permissions(view_channel=True,send_messages=True)
-        self.cog.resolve_destination=AsyncMock(return_value=self.channel)
+        self.cog.resolve_panel_destination=AsyncMock(return_value=self.channel)
         view=GiveawayCreateView(self.cog)
         self.assertTrue(view.is_persistent())
         callback=view.children[0].callback
@@ -190,6 +190,38 @@ class GiveawayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await modal.on_submit(interaction)
         response.send_message.assert_awaited_once()
         self.cog.create_giveaway.assert_not_awaited()
+
+    async def test_direct_panel_repair_is_staff_guarded(self):
+        from collections import defaultdict
+        dispatcher=SimpleNamespace(locks=defaultdict(asyncio.Lock),target=AsyncMock(return_value=self.channel),
+            upsert=AsyncMock(return_value="posted"),dirty=lambda:None)
+        self.cog.bot.get_cog=lambda name: dispatcher if name=="PanelDispatch" else None
+        self.cog.bot.guild_settings.set_many=AsyncMock()
+        self.cog.create_view=GiveawayCreateView(self.cog)
+        self.cog.respond=AsyncMock()
+        self.channel.permissions_for.return_value=discord.Permissions(view_channel=True,send_messages=True,embed_links=True,read_message_history=True)
+        ctx=SimpleNamespace(guild=self.guild,channel=self.channel,author=self.member(52,2),defer=AsyncMock())
+        callback=Giveaways.giveawaypanel.callback
+        await callback(self.cog,ctx)
+        dispatcher.upsert.assert_not_awaited()
+        ctx.author=self.member(52,3)
+        await callback(self.cog,ctx)
+        dispatcher.upsert.assert_awaited_once()
+        self.cog.bot.guild_settings.set_many.assert_not_awaited()
+        await callback(self.cog,ctx,self.channel)
+        self.assertEqual(dispatcher.upsert.await_count,1)
+        ctx.author.guild_permissions=discord.Permissions(administrator=True)
+        await callback(self.cog,ctx,self.channel)
+        self.cog.bot.guild_settings.set_many.assert_awaited_once()
+        self.assertEqual(dispatcher.upsert.await_count,2)
+
+    async def test_panel_destination_uses_dispatch_route_not_default_command_route(self):
+        dispatcher=SimpleNamespace(target=AsyncMock(return_value=self.channel))
+        self.cog.bot.get_cog=lambda name:dispatcher if name=="PanelDispatch" else None
+        i=SimpleNamespace(guild=self.guild,channel=self.channel)
+        self.assertIs(await self.cog.resolve_panel_destination(i),self.channel)
+        i.channel=SimpleNamespace(id=999)
+        self.assertIsNone(await self.cog.resolve_panel_destination(i))
 
     async def test_giveaway_management_requires_mapped_staff_and_native_permission(self):
         self.channel.permissions_for.return_value=discord.Permissions(view_channel=True,send_messages=True)

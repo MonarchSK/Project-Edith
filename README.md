@@ -115,12 +115,15 @@ The giveaway module does not create channels or change roles. The Chill-Verse pr
 
 | Slash command | Prefix alias | Function |
 | --- | --- | --- |
+| `/giveawaypanel` | `.giveawaypanel` | Restore or refresh the creation panel |
 | `/giveawaystart` | `.gstart` | Start a free-entry giveaway |
 | `/giveawayend` | `.gend` | End early and select winners |
 | `/giveawaycancel` | `.gcancel` | Cancel before the closing deadline |
 | `/giveawayreroll` | `.greroll` | Draw additional eligible winners, excluding all prior winners |
 | `/giveawaylist` | `.glist` | List visible active giveaways |
 | `/giveawayinfo` | `.ginfo` | Inspect a visible giveaway and recent draw history |
+
+The creation panel is automatically dispatched to the configured or uniquely named giveaway channel. Head Moderator+ can refresh it with `/giveawaypanel`; an administrator can explicitly select and repair its route with `/giveawaypanel channel:#giveaways`. This works even when general auto-dispatch is off. For the original Chill-Verse guild only, one startup recovery can restore a missing or stale route when auto-dispatch is enabled and a safe existing giveaway channel is identifiable. No channel permissions or existing giveaway records are changed.
 
 Full command names work for both prefixes and slash commands. Example: `.gstart 2h 2 "Community prize"`. Slash commands expose optional role, minimum EDITH level, minimum server membership days and destination channel without needing positional placeholder arguments. The giveaway message ID in the footer is the ID used by management commands.
 
