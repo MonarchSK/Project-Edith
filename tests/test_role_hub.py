@@ -3,7 +3,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 from cogs.role_hub import RoleHub, NexusView, nexus_embed, ChoicesSelect
-from core.role_hub import catalog, safe_public_role, extra_role_specs
+from core.role_hub import catalog, safe_public_role, safe_milestone_role, extra_role_specs
 from test_role_manager import fake_guild, fake_role
 
 class RoleNexusTests(IsolatedAsyncioTestCase):
@@ -57,6 +57,22 @@ class RoleNexusTests(IsolatedAsyncioTestCase):
         guild.channels=[]
         settings[guild.id,"automod_exempt_roles"]=[role.id]
         self.assertFalse(await safe_public_role(cog.bot,guild,role))
+
+    async def test_cadet_view_exception_is_exact_and_legacy_only(self):
+        cog,guild,member,settings=self.setup_objects()
+        role=fake_role(guild,"LVL 05 · Cadet",505)
+        channel=MagicMock(spec=discord.TextChannel);channel.id=20;channel.guild=guild
+        guild.channels=[channel]
+        channel.overwrites_for.return_value=discord.PermissionOverwrite(view_channel=True)
+        settings[guild.id,"cadet_giveaway_view"]={"role_id":role.id,"channel_id":channel.id}
+        import config
+        with patch.object(config,"LEGACY_GUILD_ID",guild.id),patch("core.role_hub.configured_channel",new=AsyncMock(return_value=channel)):
+            self.assertTrue(await safe_milestone_role(cog.bot,guild,role))
+            self.assertFalse(await safe_public_role(cog.bot,guild,role))
+            channel.overwrites_for.return_value=discord.PermissionOverwrite(view_channel=True,send_messages=True)
+            self.assertFalse(await safe_milestone_role(cog.bot,guild,role))
+            channel.overwrites_for.return_value=discord.PermissionOverwrite(view_channel=True,send_messages=False)
+            self.assertFalse(await safe_milestone_role(cog.bot,guild,role))
 
     async def test_native_automod_exemption_and_staff_hierarchy(self):
         cog,guild,member,settings=self.setup_objects()

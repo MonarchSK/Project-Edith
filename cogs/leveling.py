@@ -16,7 +16,7 @@ import imageio_ffmpeg
 import config
 from core.routing import configured_channel, is_command_message
 from core.security import safe_self_role,unique_named_role,allowed
-from core.role_hub import safe_public_role
+from core.role_hub import safe_milestone_role
 from core.progression import MAX_LEVEL, MILESTONE_ROLES, xp_for_level as calculate_xp_for_level, advance_level
 
 MSG_COOLDOWN_SECONDS = 60
@@ -261,7 +261,7 @@ class Leveling(commands.Cog):
                     except discord.Forbidden:
                         continue
 
-                if await safe_public_role(self.bot,guild,role) and role not in member.roles:
+                if await safe_milestone_role(self.bot,guild,role) and role not in member.roles:
                     try:
                         await member.add_roles(role, reason=f"Level {milestone_lvl} milestone reached")
                         awarded_role_names.append(role.name)

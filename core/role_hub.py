@@ -3,7 +3,8 @@ import discord
 import asyncio
 from collections import defaultdict
 import config
-from core.routing import dedicated_backup_guild
+from core.routing import dedicated_backup_guild, configured_channel
+from core.progression import MILESTONE_ROLES
 from core.security import STAFF_TIERS, manageable_role
 
 NEON = 0x22CFE8
@@ -38,7 +39,7 @@ def protected_role_names():
         config.DIRECTOR_ROLE_NAME, config.BUMP_PING_ROLE_NAME, "Bump Pings", "Administrator",
         "Moderator", "Staff", "Owner", "Server Booster")}
 
-async def safe_public_role(bot,guild,role,*,allow_revive=False):
+async def safe_public_role(bot,guild,role,*,allow_revive=False,allowed_view_channel_id=None):
     if dedicated_backup_guild(guild.id) or not manageable_role(role,guild):
         return False
     if role.name.casefold() in protected_role_names() or role.tags is not None or role.permissions.value:
@@ -62,9 +63,22 @@ async def safe_public_role(bot,guild,role,*,allow_revive=False):
     # Both allows AND denies matter: removing a deny may unexpectedly grant access.
     for channel in guild.channels:
         allow,deny=channel.overwrites_for(role).pair()
-        if allow.value or deny.value:
+        allowed = (discord.Permissions(view_channel=True).value
+                   if allowed_view_channel_id and channel.id==allowed_view_channel_id else 0)
+        if deny.value or allow.value & ~allowed:
             return False
     return True
+
+async def safe_milestone_role(bot,guild,role):
+    """Only the owner-approved Cadet giveaway view is exempt from the cosmetic-only rule."""
+    allowed_channel_id=None
+    if config.LEGACY_GUILD_ID and guild.id==config.LEGACY_GUILD_ID and role.name==MILESTONE_ROLES[5][0]:
+        grant=await bot.guild_settings.get(guild.id,"cadet_giveaway_view",{})
+        if isinstance(grant,dict) and grant.get("role_id")==role.id:
+            channel=await configured_channel(bot,guild,"giveaways")
+            if channel and channel.id==grant.get("channel_id"):
+                allowed_channel_id=channel.id
+    return await safe_public_role(bot,guild,role,allowed_view_channel_id=allowed_channel_id)
 
 def role_locks(bot):
     if not hasattr(bot,"edith_role_locks"):

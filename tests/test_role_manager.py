@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from unittest import TestCase, IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 import discord
-from cogs.role_manager import RoleManager, cleanup_eligible, role_specs, fingerprint, collect_ids, raw_overwrite_ids, channel_overwrite_refs
+from cogs.role_manager import RoleManager, cleanup_eligible, role_specs, fingerprint, collect_ids, raw_overwrite_ids, channel_overwrite_refs, raw_role_overwrites, VIEW_CHANNEL
 import config
 
 def fake_guild():
@@ -113,7 +113,8 @@ class RoleWorkflow(IsolatedAsyncioTestCase):
             member.add_roles.assert_awaited_once()
             return [(old,1)] if role_id==500 else []
         manager.snapshot=AsyncMock(side_effect=snapshot)
-        with patch.object(config,"LEGACY_GUILD_ID",g.id),patch("cogs.role_manager.safe_public_role",new=AsyncMock(return_value=True)),patch("cogs.role_manager.private_security_log",new=AsyncMock()):
+        manager.transfer_bronze_giveaway=AsyncMock(return_value=False)
+        with patch.object(config,"LEGACY_GUILD_ID",g.id),patch("cogs.role_manager.safe_milestone_role",new=AsyncMock(return_value=True)),patch("cogs.role_manager.private_security_log",new=AsyncMock()):
             await manager.retire_legacy_levels(g)
         self.assertEqual(member.add_roles.await_args.args,tuple(reward_roles[:3]))
         old.delete.assert_awaited_once()
@@ -121,6 +122,37 @@ class RoleWorkflow(IsolatedAsyncioTestCase):
         other.delete.assert_not_awaited()
         self.assertEqual(settings[g.id,"edith_role_ids"],[501,502])
         self.assertFalse(settings[g.id,"level_roles_v3_complete"])
+
+    async def test_bronze_transfer_verifies_new_overwrite_before_deletion(self):
+        manager,settings=self.make_manager(); g=fake_guild()
+        bronze=fake_role(g,"Bronze Operative",500)
+        cadet=fake_role(g,"LVL 05 · Cadet",505)
+        channel=MagicMock(spec=discord.TextChannel);channel.id=20;channel.name="🎉・giveaways";channel.guild=g
+        old_overwrite={"id":"500","type":0,"allow":str(VIEW_CHANNEL),"deny":"0"}
+        new_overwrite={"id":"505","type":0,"allow":str(VIEW_CHANNEL),"deny":"0"}
+        before=[{"id":"20","permission_overwrites":[old_overwrite]}]
+        after=[{"id":"20","permission_overwrites":[old_overwrite,new_overwrite]}]
+        g._state.http.get_all_guild_channels=AsyncMock(side_effect=[before,after])
+        manager.snapshot=AsyncMock(return_value=[(bronze,1)])
+        channel.set_permissions=AsyncMock()
+        with patch.object(config,"LEGACY_GUILD_ID",g.id),patch("cogs.role_manager.configured_channel",new=AsyncMock(return_value=channel)):
+            self.assertTrue(await manager.transfer_bronze_giveaway(g,bronze,cadet))
+        self.assertEqual(channel.set_permissions.await_args.kwargs["overwrite"],discord.PermissionOverwrite(view_channel=True))
+        bronze.delete.assert_awaited_once()
+        self.assertEqual(settings[g.id,"cadet_giveaway_view"],{"role_id":505,"channel_id":20})
+        self.assertEqual(manager.snapshot.await_count,2)
+
+    async def test_bronze_transfer_retains_role_if_result_not_verified(self):
+        manager,settings=self.make_manager();g=fake_guild()
+        bronze=fake_role(g,"Bronze Operative",500);cadet=fake_role(g,"LVL 05 · Cadet",505)
+        channel=MagicMock(spec=discord.TextChannel);channel.id=20;channel.name="giveaways";channel.guild=g
+        channel.set_permissions=AsyncMock()
+        before=[{"id":"20","permission_overwrites":[{"id":"500","type":0,"allow":str(VIEW_CHANNEL),"deny":"0"}]}]
+        g._state.http.get_all_guild_channels=AsyncMock(return_value=before)
+        manager.snapshot=AsyncMock(return_value=[(bronze,1)])
+        with patch.object(config,"LEGACY_GUILD_ID",g.id),patch("cogs.role_manager.configured_channel",new=AsyncMock(return_value=channel)):
+            self.assertFalse(await manager.transfer_bronze_giveaway(g,bronze,cadet))
+        bronze.delete.assert_not_awaited()
 
     async def test_unknown_channel_type_reads_raw_permission_references(self):
         g=SimpleNamespace(id=123,fetch_channels=AsyncMock(side_effect=discord.InvalidData("new channel type")),

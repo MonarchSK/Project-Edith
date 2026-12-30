@@ -9,10 +9,10 @@ import discord
 from discord.ext import commands
 import config
 from core.onboarding import safe_member_role
-from core.routing import dedicated_backup_guild, is_backup_channel
+from core.routing import dedicated_backup_guild, is_backup_channel, configured_channel
 from core.security import STAFF_TIERS, manageable_role, safe_self_role, private_security_log
 from core.progression import MILESTONE_ROLES, LEGACY_MILESTONE_NAMES
-from core.role_hub import extra_role_specs, role_locks, safe_public_role
+from core.role_hub import extra_role_specs, role_locks, safe_milestone_role
 
 PROTECTED_NAMES = {"administrator", "mod", "head mod", "owner", "co-owner", "management",
                    "staff", "server booster", "nitro booster", "booster", "bots", "bot"}
@@ -70,6 +70,19 @@ def raw_overwrite_ids(data):
                 raise RuntimeError("Cannot verify channel overwrite target.")
             referenced.add(int(overwrite["id"]))
     return referenced
+
+VIEW_CHANNEL=discord.Permissions(view_channel=True).value
+
+def raw_role_overwrites(data,role_id):
+    raw_overwrite_ids(data)  # reject incomplete or unrecognized channel permission data
+    matches=[]
+    for channel in data:
+        for overwrite in channel["permission_overwrites"]:
+            if int(overwrite["id"])==role_id:
+                if int(overwrite.get("type",-1))!=0:
+                    raise RuntimeError("Invalid role overwrite target.")
+                matches.append((int(channel["id"]),int(overwrite["allow"]),int(overwrite["deny"])))
+    return matches
 
 async def channel_overwrite_refs(guild):
     try:
@@ -143,6 +156,8 @@ class RoleManager(commands.Cog):
                     continue
                 if name==config.MEMBER_ROLE_NAME:
                     safe=safe_member_role(role,guild,mapping)
+                elif name in {reward_name for reward_name,_ in MILESTONE_ROLES.values()}:
+                    safe=await safe_milestone_role(self.bot,guild,role)
                 else:
                     safe=safe_self_role(role,guild)
                     if setting=="bump_role" and not safe:
@@ -197,10 +212,20 @@ class RoleManager(commands.Cog):
             result="Discord refused role setup. Check EDITH's permissions."
         await ctx.send(result[:1900],ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
-    async def snapshot(self,guild,target_id=None,*,retirement=False):
+    async def snapshot(self,guild,target_id=None,*,retirement=False,approved_bronze_channel=None):
         """Fetch current Discord state; never assume missing role counts mean zero."""
         roles=await guild.fetch_roles()
-        channel_refs=await channel_overwrite_refs(guild)
+        if approved_bronze_channel is not None:
+            if not retirement or guild.id!=config.LEGACY_GUILD_ID or not any(
+                r.id==target_id and r.name=="Bronze Operative" for r in roles):
+                return []
+            raw=await guild._state.http.get_all_guild_channels(guild.id)
+            channel_refs=raw_overwrite_ids(raw)
+            if raw_role_overwrites(raw,target_id)!=[(approved_bronze_channel,VIEW_CHANNEL,0)]:
+                return []
+            channel_refs.discard(target_id)
+        else:
+            channel_refs=await channel_overwrite_refs(guild)
         if not hasattr(guild,"role_member_counts"):
             raise RuntimeError("Role cleanup requires discord.py 2.7 or later.")
         counts={role.id: count for role,count in (await guild.role_member_counts()).items()}
@@ -232,6 +257,45 @@ class RoleManager(commands.Cog):
                 if (target_id is None or r.id==target_id)
                 and cleanup_eligible(r,guild,counts.get(r.id),referenced,allow_assigned=target_id is not None or retirement,retirement=retirement)]
 
+    async def transfer_bronze_giveaway(self,guild,bronze,cadet):
+        """Transfer only the confirmed old view-channel overwrite, keeping old access until deletion."""
+        channel=await configured_channel(self.bot,guild,"giveaways")
+        if not channel or is_backup_channel(channel) or not channel.name.casefold().endswith("giveaways"):
+            print(f"[BRONZE TRANSFER {guild.id}] skipped: configured giveaway channel not verified")
+            return False
+        candidate=next((r for r,count in await self.snapshot(guild,bronze.id,retirement=True,
+                            approved_bronze_channel=channel.id) if r.id==bronze.id and r.name==bronze.name),None)
+        if candidate is None:
+            print(f"[BRONZE TRANSFER {guild.id}] skipped: old role has another dependency or changed permissions")
+            return False
+        raw=await guild._state.http.get_all_guild_channels(guild.id)
+        expected=[(channel.id,VIEW_CHANNEL,0)]
+        current=raw_role_overwrites(raw,cadet.id)
+        if raw_role_overwrites(raw,bronze.id)!=expected or current not in ([],expected):
+            print(f"[BRONZE TRANSFER {guild.id}] skipped: overwrite mismatch")
+            return False
+        # Record the precise exception before writing so a restarted migration
+        # can safely resume if Discord accepted the overwrite but the process stopped.
+        await self.bot.guild_settings.set(guild.id,"cadet_giveaway_view",{"role_id":cadet.id,"channel_id":channel.id})
+        self.mark_dirty()
+        if not current:
+            await channel.set_permissions(cadet,overwrite=discord.PermissionOverwrite(view_channel=True),
+                reason="Owner-approved transfer of Bronze Operative giveaway access to Level 5 Cadet")
+        latest=await guild._state.http.get_all_guild_channels(guild.id)
+        if raw_role_overwrites(latest,cadet.id)!=expected or raw_role_overwrites(latest,bronze.id)!=expected:
+            print(f"[BRONZE TRANSFER {guild.id}] stopped: transfer not verified")
+            return False
+        # The old role's overwrite stays intact until Discord deletes the role;
+        # re-read all references rather than removing a live access rule blindly.
+        candidate=next((r for r,count in await self.snapshot(guild,bronze.id,retirement=True,
+                            approved_bronze_channel=channel.id) if r.id==bronze.id and r.name==bronze.name),None)
+        if candidate is None:
+            print(f"[BRONZE TRANSFER {guild.id}] retained: role state changed after transfer")
+            return False
+        await candidate.delete(reason="Owner-approved retirement after verified Cadet giveaway access transfer")
+        print(f"[BRONZE TRANSFER {guild.id}] Cadet giveaway view verified; Bronze Operative deleted")
+        return True
+
     async def retire_legacy_levels(self, guild):
         """Owner-requested migration only in Chill-Verse. Never touch unrelated roles or XP."""
         if not config.LEGACY_GUILD_ID or guild.id != config.LEGACY_GUILD_ID or dedicated_backup_guild(guild.id):
@@ -250,7 +314,7 @@ class RoleManager(commands.Cog):
             exemptions = {rid for rule in await guild.fetch_automod_rules() for rid in rule.exempt_role_ids}
             for level,(name,_) in MILESTONE_ROLES.items():
                 matches = [r for r in roles if r.name.casefold()==name.casefold()]
-                if len(matches)!=1 or matches[0].id in exemptions or not await safe_public_role(self.bot,guild,matches[0]):
+                if len(matches)!=1 or matches[0].id in exemptions or not await safe_milestone_role(self.bot,guild,matches[0]):
                     print(f"[LEVEL MIGRATION {guild.id}] protected: replacement {name} not safely available; no old roles deleted")
                     return
                 reward_roles[level]=matches[0]
@@ -275,6 +339,15 @@ class RoleManager(commands.Cog):
             for role in old:
                 if role.name.casefold() in duplicates:
                     retained.append(role.name)
+                    continue
+                if role.name=="Bronze Operative":
+                    try:
+                        if await self.transfer_bronze_giveaway(guild,role,reward_roles[5]):
+                            removed.append(role.id)
+                        else:
+                            retained.append(role.name)
+                    except discord.HTTPException:
+                        retained.append(role.name)
                     continue
                 # Re-fetch full reference/permission state immediately before each delete.
                 candidate=next((r for r,count in await self.snapshot(guild,role.id,retirement=True)
