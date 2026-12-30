@@ -13,6 +13,7 @@ import discord
 from core.schema import BASE_SCHEMA
 from core.bump_rewards import init_bump_schema
 from core.giveaway_store import init_giveaway_schema
+from core.competition_store import init_competition_schema
 from core.ai_store import init_ai_schema
 from core.onboarding import init_onboarding_schema
 from dashboard.store import init_dashboard_schema
@@ -72,6 +73,7 @@ def initialize_database(path: str | Path, legacy_guild_id: int = 0) -> None:
             migrate_guild_schema(conn, version, legacy_guild_id)
             init_bump_schema(conn)
             init_giveaway_schema(conn)
+            init_competition_schema(conn)
             init_ai_schema(conn)
             init_dashboard_schema(conn)
             init_onboarding_schema(conn)

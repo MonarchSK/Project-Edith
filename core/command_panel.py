@@ -9,7 +9,7 @@ PANEL_TITLE = "EDITH // Command Matrix"
 SECTIONS = {
     "Community": ("AFK", "Birthdays", "Confessions", "ColorRoles", "RoleHub", "Nicknames", "Welcome"),
     "Activity": ("Leveling", "Bumping", "Revive"),
-    "Events": ("Giveaways", "Announcements"),
+    "Events": ("Giveaways", "Competitions", "Announcements"),
     "Voice & music": ("Music", "PrivateVC"),
     "Support & safety": ("Tickets", "Moderation", "AutoMod", "AuditLogs"),
     "AI & dashboard": ("AIAssistant", "WebDashboard"),

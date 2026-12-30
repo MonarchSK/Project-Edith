@@ -25,6 +25,7 @@ TARGETS = {
     "rules": ("server-rules", "rules", "rules-and-info", "registration"),
     "bump": ("bump", "server-bump", "bumping"),
     "giveaways": ("giveaways", "giveaway"),
+    "competitions": ("competitions", "competition", "contests", "contest"),
     "commands": ("bot-commands", "commands", "bot-cmd", "cmds", "bot-directives"),
 }
 FALLBACK = ("roles", "levels")
@@ -193,6 +194,11 @@ class PanelDispatch(commands.Cog):
             return levels_embed(), self.views[key]
         if key == "bump" and self.bot.get_cog("Bumping"):
             return bump_embed(), self.views[key]
+        if key == "competitions":
+            from cogs.competitions import panel_embed as competition_panel_embed
+            cog = self.bot.get_cog("Competitions")
+            if cog:
+                return competition_panel_embed(), cog.hub_view
         if key == "giveaways":
             from cogs.giveaways import giveaway_panel_embed
             cog = self.bot.get_cog("Giveaways")

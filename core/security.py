@@ -6,7 +6,7 @@ STAFF_TIERS = {"Trial Mod": 1, "Moderator": 2, "Head Moderator": 3,
 ACTION_TIERS = {"warn": 1, "purge": 1, "warnings": 1, "timeout": 2,
                 "kick": 3, "ban": 4, "ticket_claim": 1, "ticket_close": 2,
                 "broadcast": 4, "revive": 3, "private_vc_staff": 4,
-                "giveaway_manage": 3, "giveaway_reroll": 4, "configure": 5}
+                "giveaway_manage": 3, "giveaway_reroll": 4, "competition_manage": 3, "configure": 5}
 NATIVE_PERMISSIONS = {
     "warn": ("manage_messages","moderate_members"), "warnings": ("manage_messages","moderate_members"),
     "purge": ("manage_messages",), "timeout": ("moderate_members",),
@@ -15,7 +15,7 @@ NATIVE_PERMISSIONS = {
     "ticket_close": ("manage_channels",), "broadcast": ("manage_guild","manage_messages"),
     "revive": ("manage_messages","moderate_members"), "private_vc_staff": ("manage_channels",),
     "giveaway_manage": ("manage_messages",), "giveaway_reroll": ("manage_messages",),
-    "configure": ("administrator",)
+    "competition_manage": ("manage_messages",), "configure": ("administrator",)
 }
 
 
@@ -34,7 +34,7 @@ async def allowed(bot,member,action,channel=None):
     if action=="configure":
         return False
     mapping=await staff_map(bot,guild)
-    if mapping is None and action in ("giveaway_manage", "giveaway_reroll"):
+    if mapping is None and action in ("giveaway_manage", "giveaway_reroll", "competition_manage"):
         return False
     if mapping is not None:
         rank=max((mapping.get(str(role.id),0) for role in member.roles),default=0)

@@ -56,6 +56,17 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(embed.title,GIVEAWAY_PANEL_TITLE)
         self.assertIs(result_view,view)
 
+    async def test_competition_panel_routes_to_existing_channel(self):
+        from cogs.competitions import HUB_TITLE
+        view=object()
+        self.bot.get_cog=lambda name: SimpleNamespace(hub_view=view) if name=="Competitions" else None
+        channel=SimpleNamespace(id=30,name="🏆・competitions")
+        guild=SimpleNamespace(id=123,text_channels=[channel],get_channel=lambda _:channel)
+        self.assertIs(await self.cog.target(guild,"competitions"),channel)
+        embed,result_view=await self.cog.content(guild,"competitions")
+        self.assertEqual(embed.title,HUB_TITLE)
+        self.assertIs(result_view,view)
+
     async def test_levels_match_current_implementation(self):
         from cogs.leveling import MILESTONE_ROLES
         for level,(name,_) in MILESTONE_ROLES.items():
