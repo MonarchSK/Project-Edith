@@ -257,3 +257,15 @@ Set these hosting environment variables:
 The selected message must contain exactly one .db attachment and must be authored directly by the application owner or team owner, not a webhook. At startup EDITH first retains a valid existing local file. If the path is missing, it checks for newer bot-authored snapshots in the vault, then fetches the exact operator-selected upload, validates and migrates a temporary copy, and installs it atomically without clobbering an existing local file. A corrupt or unauthorized import fails rather than creating an empty database. Never enter an untrusted message ID. The original user-uploaded message is not part of managed backup pruning.
 
 After the first successful migration, inspect record counts and confirm the original guild's XP, birthdays and other records are preserved. Run the owner-only `/backup` (or `.backup`); verify the uploaded bot-authored snapshot and test restore in an isolated instance. Then clear `BACKUP_IMPORT_MESSAGE_ID` (set to 0) to prevent fallback to the older manual upload, while keeping `BACKUP_REQUIRE_RESTORE=1` for Discord-only backup recovery. For Render, do not remove a persistent disk until you have validated backup and recovery and retained independent copies. With ephemeral hosting, data committed after the last completed backup can be lost; this is not zero-loss storage. Do not reuse the old database path for a restore unless you have intentionally prepared a separate recovery copy.
+
+### Chill-Verse member Nexus
+On the original configured guild only, enabled automatic panel dispatch creates
+`#edith-nexus` (under Startup & Support when available). One persistent selector
+opens Nickname Studio, Color Studio, Birthday Registry, Role Nexus, Rank Milestones
+and Command Matrix privately. Existing member onboarding access is respected.
+After successful posting, only matching tracked EDITH panel messages are retired
+to redirects; old channels, their other messages, and member data are preserved.
+Tickets, confessions, private voice, rules, bump, giveaways and competitions retain
+their separate channels and dispatch. `/autopanels refresh` or `/updatepanel`
+refreshes the Nexus without creating duplicates. If creation fails, old panels
+continue dispatching.

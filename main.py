@@ -115,6 +115,14 @@ async def resolve_or_create_commands_channel(bot, guild: discord.Guild, *, creat
 
 async def update_command_channel_panel(bot: commands.Bot, guild: discord.Guild, *, create=False) -> tuple[bool, str]:
     """Refresh the existing panel or post one in the chosen channel."""
+    dispatcher = bot.get_cog("PanelDispatch")
+    if dispatcher and await dispatcher.hub_enabled(guild):
+        async with dispatcher.locks[guild.id]:
+            try:
+                result = await dispatcher.refresh_member_hub(guild)
+            except discord.HTTPException:
+                result = None
+        return (True, f"EDITH Nexus {result}.") if result else (False, "EDITH Nexus unavailable; existing panels preserved.")
     channel = await resolve_or_create_commands_channel(bot, guild, create=create)
     if not channel:
         return False, "No commands channel is available. Configure one with /serverconfig."
@@ -536,6 +544,15 @@ async def command_panel(ctx):
     from core.routing import is_backup_channel
     if dedicated_backup_guild(ctx.guild.id) or is_backup_channel(ctx.channel):
         return await ctx.send("Command center is unavailable here.", ephemeral=True)
+    dispatcher = bot.get_cog("PanelDispatch")
+    if dispatcher and await dispatcher.hub_enabled(ctx.guild):
+        from core.member_hub import MemberHubView, hub_embed
+        channel = await dispatcher.hub_channel(ctx.guild, create=False)
+        if channel:
+            perms = channel.permissions_for(ctx.author)
+            if perms.view_channel and perms.read_message_history:
+                await ctx.send(embed=hub_embed(), view=MemberHubView(dispatcher), ephemeral=True)
+                return
     await ctx.send(embed=await panel_home(bot, ctx.guild), view=CommandPanel(bot), ephemeral=True)
 
 @bot.hybrid_command(name="version", description="Show the current EDITH release.")

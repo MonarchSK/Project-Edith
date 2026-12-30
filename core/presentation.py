@@ -10,13 +10,13 @@ COLORS = {
     "muted": 0x7189A4,
 }
 PANEL_COLORS = {
-    "commands": 0x22E6FF, "tickets": 0x22E6FF, "birthdays": 0xFF43D0,
+    "nexus": 0x22E6FF, "commands": 0x22E6FF, "tickets": 0x22E6FF, "birthdays": 0xFF43D0,
     "confessions": 0xB989FF, "colors": 0x00F5C4, "nicknames": 0x67AEFF,
     "voice": 0x9B8BFF, "roles": 0x22E6FF, "levels": 0xFFC857,
     "rules": 0x00F5C4, "bump": 0xFFC857,
 }
 PANEL_LABELS = {
-    "commands": "Command Matrix", "tickets": "Support", "birthdays": "Birthdays",
+    "nexus": "Member Nexus", "commands": "Command Matrix", "tickets": "Support", "birthdays": "Birthdays",
     "confessions": "Confessions", "colors": "Color Studio", "nicknames": "Identity",
     "voice": "Private Voice", "roles": "Role Nexus", "levels": "Progression",
     "rules": "Registration", "bump": "DISBOARD",

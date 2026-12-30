@@ -9,6 +9,7 @@ from discord.ext import commands
 import config
 from core.command_panel import PANEL_TITLE
 from core.onboarding_ui import onboarding_view
+from core.member_hub import HUB_NAME, HUB_TOPIC, MODULES, MemberHubView, hub_embed
 from core.presentation import panel_embed
 from core.routing import configured_channel, dedicated_backup_guild, is_backup_channel
 
@@ -102,6 +103,7 @@ class PanelDispatch(commands.Cog):
         self.views = {key: ActivityView(bot, key) for key in ("levels", "bump")}
 
     async def cog_load(self):
+        self.bot.add_view(MemberHubView(self))
         for view in self.views.values():
             self.bot.add_view(view)
 
@@ -276,13 +278,116 @@ class PanelDispatch(commands.Cog):
         await s.set_many(guild.id, updates)
         return action
 
+    async def hub_enabled(self, guild):
+        # This is the original server's requested layout, not a global public-bot change.
+        return legacy(guild) and await self.enabled(guild)
+
+    async def hub_channel(self, guild, *, create=False):
+        if not await self.hub_enabled(guild):
+            return None
+        s = self.bot.guild_settings
+        stored = await s.get(guild.id, "member_hub_channel")
+        channel = guild.get_channel(stored) if stored else None
+        if channel is not None:
+            return channel if permitted(channel, guild) and channel.topic == HUB_TOPIC else None
+        matches = [c for c in guild.text_channels if normalized(c.name) == HUB_NAME]
+        if matches:
+            # Recover only our own marked channel; never appropriate similarly named channels.
+            if len(matches) != 1 or matches[0].topic != HUB_TOPIC or not permitted(matches[0], guild):
+                return None
+            channel = matches[0]
+        elif create:
+            welcome = self.bot.get_cog("Welcome")
+            # If mandatory registration is about to be enabled, fail closed as well.
+            required = bool(welcome and await welcome.onboarding_mode(guild.id) == "required"
+                or await s.get(guild.id, "auto_panels_registration_pending", False))
+            member = await welcome.member_role(guild) if required and welcome else None
+            if required and member is None:
+                return None
+            if not guild.me.guild_permissions.manage_channels:
+                return None
+            overwrites = {
+                guild.default_role: discord.PermissionOverwrite(
+                    view_channel=not required, read_message_history=not required, send_messages=False,
+                    create_public_threads=False, create_private_threads=False, send_messages_in_threads=False),
+                guild.me: discord.PermissionOverwrite(view_channel=True, read_message_history=True,
+                    send_messages=True, embed_links=True)
+            }
+            if member:
+                overwrites[member] = discord.PermissionOverwrite(view_channel=True, read_message_history=True,
+                    send_messages=False, use_application_commands=True, create_public_threads=False,
+                    create_private_threads=False, send_messages_in_threads=False)
+            categories = [c for c in guild.categories if normalized(c.name) == "startup-support"]
+            channel = await guild.create_text_channel(HUB_NAME,
+                category=categories[0] if len(categories) == 1 else None,
+                overwrites=overwrites, topic=HUB_TOPIC, reason="Owner requested one EDITH member hub")
+        else:
+            return None
+        if not permitted(channel, guild):
+            return None
+        await s.set_many(guild.id, {"member_hub_channel": channel.id})
+        self.dirty()
+        return channel
+
+    async def retire_member_panels(self, guild, hub):
+        """Retire only positively identified, tracked EDITH panels, not channels/history."""
+        s = self.bot.guild_settings
+        for key in MODULES:
+            try:
+                channel = await self.target(guild, key)
+                mid = await s.get(guild.id, f"panel_message_{key}")
+                if not mid and key == "roles":
+                    mid = await s.get(guild.id, "rolehub_message")
+                if not channel or channel.id == hub.id or not mid or not permitted(channel, guild):
+                    continue
+                msg = await channel.fetch_message(mid)
+                content = await self.content(guild, key)
+                # An exact tracked ID and matching EDITH title are both required.
+                if (msg.author.id != self.bot.user.id or not msg.embeds or not content):
+                    continue
+                titles = {normalized(t) for t in (*OLD_TITLES.get(key, ()), content[0].title)}
+                if normalized(msg.embeds[0].title or "") not in titles:
+                    continue
+                await msg.edit(content=f"Moved to {hub.mention}. Open EDITH Nexus to use this module.",
+                               embed=None, view=None, allowed_mentions=discord.AllowedMentions.none())
+            except discord.NotFound:
+                continue
+            except Exception as exc:
+                print(f"[MEMBER HUB {guild.id}] {key} old panel retained ({type(exc).__name__})")
+
+    async def refresh_member_hub(self, guild):
+        """Caller holds dispatch lock; publish before retiring any old controls."""
+        channel = await self.hub_channel(guild, create=True)
+        if not channel:
+            return None
+        action = await self.upsert(guild, channel, "member_hub", hub_embed(), MemberHubView(self))
+        await self.retire_member_panels(guild, channel)
+        self.dirty()
+        result = f"{action} in #{channel.name}"
+        print(f"[MEMBER HUB {guild.id}] {result}")
+        return result
+
     async def dispatch(self, guild):
         if not await self.enabled(guild):
             return []
         results = []
         async with self.locks[guild.id]:
             rules_posted = False
+            merged = False
+            if await self.hub_enabled(guild):
+                try:
+                    hub_result = await self.refresh_member_hub(guild)
+                    if hub_result:
+                        merged = True
+                        results.append(f"member_hub: {hub_result}")
+                    else:
+                        results.append("member_hub: unavailable; existing panels preserved")
+                except Exception as exc:
+                    results.append(f"member_hub: failed ({type(exc).__name__}); existing panels preserved")
+                    print(f"[MEMBER HUB {guild.id}] failed ({type(exc).__name__})")
             for key in TARGETS:
+                if merged and key in MODULES:
+                    continue
                 try:
                     channel = await self.target(guild, key)
                     if channel is None:
