@@ -9,3 +9,6 @@ yt-dlp>=2024.11.04
 
 # Explicit HTTP dependency for the optional AI integration.
 aiohttp>=3.9,<4
+
+# Local rendering for optional member HUD graphics.
+Pillow>=10.4,<14

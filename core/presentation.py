@@ -46,7 +46,7 @@ _LEGACY_TONES = {
     0xED4245: "danger", 0x747D8C: "muted", 0x607D8B: "muted",
 }
 
-def styled_embed(**kwargs):
+def styled_embed(*, member=None, section=None, **kwargs):
     """Compatibility styling for older notifications; callers retain control of fields."""
     key = "colour" if "colour" in kwargs else "color"
     color = kwargs.get(key)
@@ -56,5 +56,35 @@ def styled_embed(**kwargs):
     elif color is None:
         kwargs[key] = COLORS["neutral"]
     embed = discord.Embed(**kwargs)
-    embed.set_footer(text="EDITH")
+    embed.set_footer(text=f"EDITH • {section}" if section else "EDITH")
+    return member_header(embed, member, section) if section else embed
+
+
+# Member-specific embeds never attach an identity automatically; callers explicitly
+# choose the member already disclosed by the message. Anonymous posts stay anonymous.
+IDENTITY_ACCENTS = {"Leveling": 0x22E6FF, "DISBOARD": 0x00F5C4,
+                    "Birthdays": 0xFF43D0, "Identity": 0xB989FF,
+                    "AFK": 0xA68BFF, "Welcome": 0x22E6FF}
+
+def member_header(embed, member, section, *, accent=False):
+    if member is None:
+        return embed
+    name = getattr(member, "display_name", None) or getattr(member, "name", None)
+    if not isinstance(name, str):
+        return embed
+    name = " ".join(name.split())[:100] or "Member"
+    avatar = getattr(getattr(member, "display_avatar", None), "url", None)
+    header = f"EDITH // {section.upper()} • {name}"
+    if isinstance(avatar, str) and avatar.startswith("https://"):
+        embed.set_author(name=header, icon_url=avatar)
+        embed.set_thumbnail(url=avatar)
+    else:
+        embed.set_author(name=header)
+    if accent and section in IDENTITY_ACCENTS:
+        embed.colour = discord.Colour(IDENTITY_ACCENTS[section])
     return embed
+
+
+def member_embed(title, member, description=None, *, section, tone="neutral", timestamp=None):
+    embed = make_embed(title, description, tone=tone, section=section, timestamp=timestamp)
+    return member_header(embed, member, section, accent=tone in ("neutral", "success"))

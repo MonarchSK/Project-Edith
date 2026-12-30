@@ -8,7 +8,8 @@ import random
 import asyncio
 import collections
 import discord
-from core.presentation import make_embed, styled_embed
+from core.presentation import make_embed, styled_embed, member_header, member_embed
+from core.member_hud import hud_message
 from discord import app_commands
 from discord.ext import commands, tasks
 from datetime import datetime, timezone
@@ -149,7 +150,7 @@ class XpDropClaimView(discord.ui.View):
             color=discord.Color.gold(),
             timestamp=datetime.now(timezone.utc)
         )
-        embed.set_thumbnail(url=user.display_avatar.url)
+        member_header(embed, user, "Leveling", accent=True)
         embed.set_footer(text=f"Project-Edith • Purging in {CLAIM_AUTODELETE_SECONDS}s")
 
         await interaction.response.edit_message(embed=embed, view=self)
@@ -320,8 +321,8 @@ class Leveling(commands.Cog):
                 target_chan = channel
 
             if target_chan:
-                embed = make_embed(
-                    "Level up",
+                embed = member_embed(
+                    "Level unlocked", user,
                     description=f"Congratulations {user.mention}! You advanced from **Level {old_level}** to **Level {current_level} / {MAX_LEVEL}**!",
                     tone="success", section="Leveling",
                     timestamp=datetime.now(timezone.utc)
@@ -349,7 +350,7 @@ class Leveling(commands.Cog):
                         inline=False
                     )
 
-                embed.set_thumbnail(url=user.display_avatar.url)
+                member_header(embed, user, "Leveling", accent=True)
                 embed.set_footer(text="EDITH • Leveling")
 
                 ping_content = f"📢 Attention {user.mention}!"
@@ -362,7 +363,9 @@ class Leveling(commands.Cog):
                 try:
                     await target_chan.send(
                         content=ping_content,
-                        embed=embed,
+                        **await hud_message(embed, user, target_chan, module="PROGRESSION",
+                            headline=f"LEVEL {current_level:02d} UNLOCKED",
+                            metrics=(("Previous level", str(old_level)), ("Current level", f"{current_level}/{MAX_LEVEL}"))),
                         allowed_mentions=discord.AllowedMentions(roles=True, users=True)
                     )
                 except Exception as e:
@@ -543,10 +546,11 @@ class Leveling(commands.Cog):
     async def before_voice_loop(self):
         await self.bot.wait_until_ready()
 
-    async def _build_rank_embed(self, target: discord.Member) -> discord.Embed:
+    async def _rank_readout(self, target: discord.Member):
         data = await self.get_or_create_user(target.guild.id, target.id, target.display_name)
         needed = calculate_xp_for_level(data["level"])
-        bar = get_progress_bar(data["xp"], needed)
+        ratio = 1.0 if data["level"] >= MAX_LEVEL else min(1.0, max(0.0, data["xp"] / max(1, needed)))
+        bar = get_progress_bar(1, 1) if data["level"] >= MAX_LEVEL else get_progress_bar(data["xp"], needed)
 
         async with self.bot.db.execute("SELECT user_id FROM levels WHERE guild_id=? ORDER BY level DESC, xp DESC, user_id", (target.guild.id,)) as cursor:
             all_users = await cursor.fetchall()
@@ -559,19 +563,18 @@ class Leveling(commands.Cog):
 
         booster_badge = "**Active (1.5x XP)**" if is_server_booster(target) else "None (`1.0x`)"
 
-        embed = make_embed(
-            f"Rank — {target.display_name}",
+        embed = member_embed(
+            "Rank profile", target,
             section="Leveling",
             timestamp=datetime.now(timezone.utc)
         )
-        embed.set_thumbnail(url=target.display_avatar.url)
         embed.add_field(name="Server rank", value=f"`#{rank_pos}` of `{len(all_users)}`", inline=True)
         embed.add_field(name="Level", value=f"`{data['level']} / {MAX_LEVEL}`", inline=True)
         embed.add_field(name="Booster multiplier", value=booster_badge, inline=True)
         embed.add_field(name="Current XP", value=f"`{data['xp']} / {needed} XP`", inline=True)
         embed.add_field(name="Messages", value=f"`{data['messages_count']}`", inline=True)
         embed.add_field(name="Voice time", value=f"`{data['voice_minutes']} mins`", inline=True)
-        embed.add_field(name="Progress to next level", value=f"`{bar}`", inline=False)
+        embed.add_field(name="Progress" if data["level"] >= MAX_LEVEL else "Progress to next level", value=f"`{bar}`", inline=False)
 
         upcoming = [lvl for lvl in sorted(MILESTONE_ROLES.keys()) if lvl > data["level"]]
         if upcoming:
@@ -580,20 +583,29 @@ class Leveling(commands.Cog):
             embed.add_field(name="Rank status", value="All milestone roles unlocked!", inline=False)
 
         embed.set_footer(text="EDITH • Leveling")
-        return embed
+        return embed, data, rank_pos, needed, ratio
+
+    async def _build_rank_embed(self, target: discord.Member) -> discord.Embed:
+        return (await self._rank_readout(target))[0]
+
+    async def rank_message(self, target, channel):
+        embed, data, rank_pos, needed, ratio = await self._rank_readout(target)
+        return await hud_message(embed, target, channel, module="PROGRESSION",
+            headline=f"LEVEL {data['level']:02d}", metrics=(("Server rank", f"#{rank_pos}"),
+            ("Current XP", f"{data['xp']:,}"), ("Next level XP", f"{needed:,}" if data["level"] < MAX_LEVEL else "MAX")),
+            progress=ratio)
 
     @commands.command(name="rank")
     async def rank_cmd(self, ctx: commands.Context, member: discord.Member = None):
         target = member or ctx.author
-        embed = await self._build_rank_embed(target)
-        await ctx.send(embed=embed)
+        await ctx.send(**await self.rank_message(target, ctx.channel))
 
     @app_commands.command(name="rank", description="Check your rank, level, and XP progression.")
     @app_commands.describe(member="Member to inspect")
     async def slash_rank(self, interaction: discord.Interaction, member: discord.Member = None):
         target = member or interaction.user
-        embed = await self._build_rank_embed(target)
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.defer()
+        await interaction.followup.send(**await self.rank_message(target, interaction.channel))
 
     @commands.command(name="dropxp")
     @commands.has_permissions(administrator=True)

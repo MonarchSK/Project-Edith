@@ -2,7 +2,7 @@ import os
 import asyncio
 from core.presentation import panel_embed, styled_embed
 import discord
-from core.presentation import make_embed
+from core.presentation import make_embed, member_embed
 from discord import app_commands
 from discord.ext import commands
 from datetime import datetime, timezone
@@ -350,8 +350,8 @@ class Welcome(commands.Cog):
         if not channel:
             return
 
-        embed = make_embed(
-            "New member",
+        embed = member_embed(
+            "New member connected", member,
             description=(
                 f"Welcome {member.mention} to **{guild.name}**!\n\n"
                 f"• Check out our server rules and navigation directory below.\n"

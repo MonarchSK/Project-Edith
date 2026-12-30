@@ -3,7 +3,8 @@ import re
 import math
 import asyncio
 import discord
-from core.presentation import make_embed
+from core.presentation import make_embed, member_header, member_embed
+from core.member_hud import hud_message
 from discord import app_commands
 from discord.ext import commands, tasks
 import config
@@ -97,7 +98,7 @@ class Bumping(commands.Cog):
         else:
             timing="Estimated bump window is open."
         total,best,streak=await self.member_stats(guild.id,member.id)
-        embed=make_embed("Server bump status",
+        embed=member_embed("Bump status",member,
             description=f"{timing}\nUse **DISBOARD's /bump** to promote the server.\n"
                 f"Last recorded bumper: {f'<@{bumper}>' if bumper else 'Unknown'}",
             section="DISBOARD")
@@ -216,20 +217,22 @@ class Bumping(commands.Cog):
         if backup and hasattr(backup,"mark_dirty"):
             backup.mark_dirty(reason="Verified DISBOARD bump")
         ready=timestamp+BUMP_COOLDOWN_SECONDS
-        embed=make_embed("Bump successful",tone="success",section="DISBOARD",
+        embed=member_embed("Bump verified",member,tone="success",section="DISBOARD",
             description=f"**Bumped by:** {member.mention if member else 'Unknown (Discord did not identify the bumper)'}")
         if member:
             embed.add_field(name="XP reward",value=f"+{result.xp:,} XP" if result.xp else "0 XP (maximum level)")
             embed.add_field(name="Current streak",value=f"{result.streak} consecutive")
             embed.add_field(name="Total verified bumps",value=str(result.total))
             embed.add_field(name="Personal best",value=str(result.best))
-            embed.set_thumbnail(url=member.display_avatar.url)
         else:
             embed.add_field(name="XP reward",value="Not awarded — bumper could not be verified.",inline=False)
         embed.add_field(name="Next bump",value=f"<t:{ready}:R> (<t:{ready}:t>)",inline=False)
         embed.set_footer(text="EDITH • DISBOARD")
         try:
-            await message.channel.send(embed=embed,allowed_mentions=discord.AllowedMentions.none())
+            payload = await hud_message(embed, member, message.channel, module="DISBOARD",
+                headline="BUMP VERIFIED", metrics=(("XP reward", f"+{result.xp:,}"), ("Streak", str(result.streak)),
+                ("Verified bumps", str(result.total)))) if member else {"embed": embed}
+            await message.channel.send(**payload,allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             pass
         if member and result.level>result.old_level:

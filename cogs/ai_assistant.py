@@ -2,7 +2,7 @@
 import asyncio
 import re
 import discord
-from core.presentation import make_embed
+from core.presentation import member_embed
 from discord import app_commands
 from discord.ext import commands, tasks
 from core.ai_service import (AIConfig, AIService, AIProviderError, AIContentBlocked,
@@ -104,7 +104,7 @@ class AIAssistant(commands.Cog):
             answer=await self.service.answer(question,history)
             if not await self.setting(guild_id,"ai_enabled",False) or not await self.allowed_channel(guild,channel,member,private):
                 return await send("AI access changed while the request was running.")
-            embed=make_embed("EDITH AI",description=answer,section="AI")
+            embed=member_embed("EDITH AI",member,description=answer,section="AI")
             embed.set_footer(text="AI-generated; may be inaccurate • /aiclear resets conversation context")
             await send(embed=embed)
             if remember and token not in self.invalidated and await self.setting(guild_id,"ai_memory",True):

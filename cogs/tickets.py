@@ -179,7 +179,7 @@ async def create_locked_channel(
             return None
 
     embed = styled_embed(
-        title=title,
+        title=title, member=member, section="Support",
         description=f"🔒 **Locked Private Session**\nAuthorized Viewers: {member.mention}, Authorized staff & Server Administrators.\n",
         color=color,
         timestamp=datetime.now(timezone.utc)

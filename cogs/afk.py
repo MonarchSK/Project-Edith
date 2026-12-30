@@ -69,7 +69,7 @@ class AFK(commands.Cog):
             pass
 
         embed = styled_embed(
-            title="💤 Status: AFK Set",
+            title="Away mode activated", member=member, section="AFK",
             description=(
                 f"{member.mention} is now marked as **AFK**.\n\n"
                 f"💬 **Message:**\n> *\"{reason}\"*\n\n"
@@ -157,7 +157,7 @@ class AFK(commands.Cog):
                     pass
 
                 embed = styled_embed(
-                    title="👋 Welcome Back!",
+                    title="Back online", member=message.author, section="AFK",
                     description=(
                         f"{message.author.mention}, your AFK status has been cleared.\n"
                         f"You were away for <t:{afk_time}:R>.\n\n"
@@ -188,7 +188,7 @@ class AFK(commands.Cog):
                 if target_afk:
                     reason, afk_time = target_afk
                     embed = styled_embed(
-                        title="💤 Member is AFK",
+                        title="Member is away", member=mentioned, section="AFK",
                         description=(
                             f"**{mentioned.display_name}** went AFK <t:{afk_time}:R>.\n\n"
                             f"💬 **Message:**\n> *\"{reason}\"*\n\n"

@@ -76,9 +76,9 @@ class ActivityView(discord.ui.View):
         if not cog:
             return await interaction.response.send_message("Module unavailable.", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
-        embed = (await cog._build_rank_embed(interaction.user) if self.mode == "levels"
-                 else await cog.status_embed(guild, interaction.user))
-        await interaction.followup.send(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        payload = (await cog.rank_message(interaction.user, interaction.channel) if self.mode == "levels"
+                   else {"embed": await cog.status_embed(guild, interaction.user)})
+        await interaction.followup.send(**payload, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 def levels_embed():
     from core.progression import MILESTONE_ROLES, MAX_LEVEL

@@ -1,6 +1,7 @@
 import random
 from datetime import datetime, date, time, timezone
-from core.presentation import panel_embed, styled_embed
+from core.presentation import panel_embed, styled_embed, member_embed
+from core.member_hud import hud_message
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -386,18 +387,19 @@ class Birthdays(commands.Cog):
             return False, "Configure an announcement channel for this server first."
 
         random_wish = random.choice(RANDOM_BIRTHDAY_WISHES)
-        embed = styled_embed(
-            title="🎉 Happy Birthday!",
-            description=f"Happy Birthday to **{user_name}** (<@{user_id}>)!",
-            color=discord.Color.gold()
-        )
+        member = guild.get_member(user_id)
+        embed = member_embed("Birthday celebration", member,
+            f"Happy birthday to **{discord.utils.escape_markdown(user_name or 'Member')}** (<@{user_id}>)!",
+            section="Birthdays", tone="success")
         embed.add_field(
             name="A Special Birthday Wish For You",
             value=f"> *\"{random_wish}\"*",
             inline=False
         )
         try:
-            await channel.send(content=f"🎂 <@{user_id}>", embed=embed)
+            payload = await hud_message(embed, member, channel, module="BIRTHDAY",
+                headline="HAPPY BIRTHDAY", metrics=(("Celebration", "Today"),)) if member else {"embed": embed}
+            await channel.send(content=f"🎂 <@{user_id}>", **payload)
             return True, ""
         except Exception as e:
             return False, f"Failed to send message: {e}"

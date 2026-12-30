@@ -54,6 +54,7 @@ class NicknameModal(discord.ui.Modal, title="Update Server Nickname"):
         current_level = await get_user_level(self.cog.bot, member.guild.id, member.id)
         if current_level < REQUIRED_NICKNAME_LEVEL and not is_privileged_override(member):
             embed = styled_embed(
+                member=member, section="Identity",
                 title="🔒 Level Requirement Not Met",
                 description=(
                     f"You must be at least **Level {REQUIRED_NICKNAME_LEVEL}** to change your server nickname.\n\n"
@@ -100,6 +101,7 @@ class NicknameModal(discord.ui.Modal, title="Update Server Nickname"):
             await member.edit(nick=target_nick, reason=f"Self-service nickname update (Level {current_level})")
 
             embed = styled_embed(
+                member=member, section="Identity",
                 title="✅ Server Nickname Updated",
                 description=(
                     f"Your server identity has been successfully modified.\n\n"
@@ -138,6 +140,7 @@ class NicknamePanelView(discord.ui.View):
 
         if current_level < REQUIRED_NICKNAME_LEVEL and not is_privileged_override(member):
             embed = styled_embed(
+                member=member, section="Identity",
                 title="🔒 Level 10 Required",
                 description=(
                     f"Custom nickname modification is reserved for experienced server operatives.\n\n"
@@ -197,6 +200,7 @@ class NicknamePanelView(discord.ui.View):
                 await member.edit(nick=None, reason="Self-service nickname reset to default")
 
             embed = styled_embed(
+                member=member, section="Identity",
                 title="🔄 Nickname Reset",
                 description=f"Your nickname has been cleared and restored to **{member.name}**.",
                 color=discord.Color.blue()
@@ -218,6 +222,7 @@ class NicknamePanelView(discord.ui.View):
         is_eligible = current_level >= REQUIRED_NICKNAME_LEVEL or is_privileged_override(member)
 
         embed = styled_embed(
+                member=member, section="Identity",
             title="⭐ Nickname Protocol Clearance",
             color=discord.Color.green() if is_eligible else discord.Color.orange(),
             timestamp=datetime.now(timezone.utc)
