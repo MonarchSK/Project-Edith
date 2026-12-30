@@ -43,6 +43,19 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(msg.edit.await_count,2)
         channel.send.assert_not_awaited()
 
+    async def test_giveaway_panel_routing_and_content(self):
+        from cogs.panel_dispatch import TARGETS
+        from cogs.giveaways import GIVEAWAY_PANEL_TITLE
+        view=object()
+        self.bot.get_cog=lambda name: SimpleNamespace(create_view=view) if name=="Giveaways" else None
+        channel=SimpleNamespace(id=17,name="🎁・giveaways")
+        guild=SimpleNamespace(id=123,text_channels=[channel],get_channel=lambda _:None)
+        self.assertIn("giveaways",TARGETS)
+        self.assertIs(await self.cog.target(guild,"giveaways"),channel)
+        embed,result_view=await self.cog.content(guild,"giveaways")
+        self.assertEqual(embed.title,GIVEAWAY_PANEL_TITLE)
+        self.assertIs(result_view,view)
+
     async def test_levels_match_current_implementation(self):
         from cogs.leveling import MILESTONE_ROLES
         for level,(name,_) in MILESTONE_ROLES.items():

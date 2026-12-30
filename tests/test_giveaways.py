@@ -9,14 +9,14 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from weakref import WeakValueDictionary
 import discord
 
 from core.database import initialize_database
 from core.giveaway_store import GiveawayStore,parse_duration
 from core.security import allowed
-from cogs.giveaways import Giveaways, GiveawayView, eligible_member, giveaway_embed
+from cogs.giveaways import Giveaways, GiveawayView, GiveawayCreateView, GiveawayCreateModal, eligible_member, giveaway_embed
 
 
 class GiveawayTests(unittest.TestCase):
@@ -167,6 +167,58 @@ class GiveawayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await allowed(self.cog.bot,self.member(52,3),"giveaway_reroll"))
         self.assertTrue(await allowed(self.cog.bot,self.member(52,4),"giveaway_reroll"))
         self.assertFalse(await allowed(self.cog.bot,self.member(52,1),"giveaway_manage"))
+
+    async def test_create_panel_access_and_revoked_role(self):
+        self.channel.permissions_for.return_value=discord.Permissions(view_channel=True,send_messages=True)
+        self.cog.resolve_destination=AsyncMock(return_value=self.channel)
+        view=GiveawayCreateView(self.cog)
+        self.assertTrue(view.is_persistent())
+        callback=view.children[0].callback
+        response=SimpleNamespace(send_message=AsyncMock(),send_modal=AsyncMock())
+        interaction=SimpleNamespace(guild=self.guild,channel=self.channel,user=self.member(52,2),response=response)
+        await callback(interaction)
+        response.send_message.assert_awaited_once()
+        response.send_modal.assert_not_awaited()
+        interaction.user=self.member(52,3)
+        await callback(interaction)
+        response.send_modal.assert_awaited_once()
+        modal=response.send_modal.call_args.args[0]
+        self.assertIsInstance(modal,GiveawayCreateModal)
+        interaction.user=self.member(52,2)
+        response.send_message.reset_mock()
+        self.cog.create_giveaway=AsyncMock()
+        await modal.on_submit(interaction)
+        response.send_message.assert_awaited_once()
+        self.cog.create_giveaway.assert_not_awaited()
+
+    async def test_giveaway_management_requires_mapped_staff_and_native_permission(self):
+        self.channel.permissions_for.return_value=discord.Permissions(view_channel=True,send_messages=True)
+        self.assertTrue(await self.cog.can_manage(self.member(52,3),self.channel))
+        self.assertTrue(await self.cog.can_manage(self.member(52,4),self.channel))
+        self.assertFalse(await self.cog.can_manage(self.member(52,2),self.channel))
+        self.cog.bot.guild_settings.get.return_value=None
+        self.assertFalse(await self.cog.can_manage(self.member(52,3),self.channel))
+        admin=self.member(52,2)
+        admin.guild_permissions=discord.Permissions(administrator=True)
+        self.assertTrue(await self.cog.can_manage(admin,self.channel))
+        self.cog.bot.guild_settings.get.return_value={"3":3}
+        actor=self.member(52,3)
+        actor.guild_permissions=discord.Permissions.none()
+        self.assertFalse(await self.cog.can_manage(actor,self.channel))
+
+    async def test_shared_creation_records_only_authorized_host(self):
+        self.channel.permissions_for.return_value=discord.Permissions(view_channel=True,send_messages=True,embed_links=True)
+        self.channel.send.return_value=SimpleNamespace(id=11)
+        self.cog.safe_sync=AsyncMock()
+        self.cog.mark_dirty=lambda:None
+        denied=await self.cog.create_giveaway(self.guild,self.member(52,2),self.channel,"1h",1,"Prize")
+        self.assertIn("Head Moderator",denied)
+        self.channel.send.assert_not_awaited()
+        with patch("cogs.giveaways.private_security_log",new=AsyncMock()):
+            result=await self.cog.create_giveaway(self.guild,self.member(52,3),self.channel,"1h",1,"Prize",min_level=5)
+        self.assertIn("Giveaway created",result)
+        g=self.store.get(1,11)
+        self.assertEqual((g["host_id"],g["min_level"]),(52,5))
 
     async def test_membership_role_and_host_rechecked(self):
         g=self.store.get(1,10)

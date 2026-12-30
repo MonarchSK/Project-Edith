@@ -34,6 +34,8 @@ async def allowed(bot,member,action,channel=None):
     if action=="configure":
         return False
     mapping=await staff_map(bot,guild)
+    if mapping is None and action in ("giveaway_manage", "giveaway_reroll"):
+        return False
     if mapping is not None:
         rank=max((mapping.get(str(role.id),0) for role in member.roles),default=0)
         if rank<ACTION_TIERS[action]:

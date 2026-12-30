@@ -24,10 +24,11 @@ TARGETS = {
     "levels": ("level-perks", "level-rewards", "leveling", "levels", "rank"),
     "rules": ("server-rules", "rules", "rules-and-info", "registration"),
     "bump": ("bump", "server-bump", "bumping"),
+    "giveaways": ("giveaways", "giveaway"),
     "commands": ("bot-commands", "commands", "bot-cmd", "cmds", "bot-directives"),
 }
 FALLBACK = ("roles", "levels")
-ROUTES = {"commands": "commands", "confessions": "confessions", "bump": "bump"}
+ROUTES = {"commands": "commands", "confessions": "confessions", "bump": "bump", "giveaways": "giveaways"}
 OLD_TITLES = {
     "tickets": ("Server Dispatch & Assistance Hub",),
     "birthdays": ("Register your birthday",),
@@ -121,7 +122,7 @@ class PanelDispatch(commands.Cog):
                 channel = find_channel(guild, TARGETS[key])
                 if channel:
                     values[field] = channel.id
-        for field, names in (("announcements", ("announcements",)), ("giveaways", ("giveaways",))):
+        for field, names in (("announcements", ("announcements",)),):
             if not await configured_channel(self.bot, guild, field) and not await s.get(guild.id, field):
                 channel = find_channel(guild, names)
                 if channel:
@@ -192,6 +193,11 @@ class PanelDispatch(commands.Cog):
             return levels_embed(), self.views[key]
         if key == "bump" and self.bot.get_cog("Bumping"):
             return bump_embed(), self.views[key]
+        if key == "giveaways":
+            from cogs.giveaways import giveaway_panel_embed
+            cog = self.bot.get_cog("Giveaways")
+            if cog:
+                return giveaway_panel_embed(), cog.create_view
         if key == "commands":
             from core.command_panel import panel_home, CommandPanel
             return await panel_home(self.bot, guild), CommandPanel(self.bot)

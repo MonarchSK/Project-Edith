@@ -8,7 +8,7 @@ from core.progression import MAX_LEVEL
 import config
 from discord.ext import commands, tasks
 from core.giveaway_store import GiveawayStore, parse_duration, MAX_WINNERS
-from core.routing import configured_channel
+from core.routing import configured_channel, dedicated_backup_guild, is_backup_channel
 from core.security import allowed, private_security_log
 from cogs.security_setup import channel_match
 
@@ -44,6 +44,66 @@ class GiveawayView(discord.ui.View):
     @discord.ui.button(label="Leave",style=discord.ButtonStyle.secondary,custom_id="edith:giveaway:leave:v1")
     async def leave(self,interaction,button):
         await self.cog.handle_entry(interaction,False)
+
+
+
+GIVEAWAY_PANEL_TITLE = "EDITH // Giveaway Control"
+STAFF_ONLY = "Giveaway creation requires Head Moderator or higher, with permission to post in the giveaway channel."
+
+
+def giveaway_panel_embed():
+    return make_embed(GIVEAWAY_PANEL_TITLE,
+        "**Create a giveaway**\nSet the prize, duration and winner count. EDITH handles entries and draws.\n"
+        "Access: Head Moderator and above.", section="Giveaways")
+
+
+class GiveawayCreateModal(discord.ui.Modal, title="Create giveaway"):
+    prize = discord.ui.TextInput(label="Prize", max_length=150)
+    duration = discord.ui.TextInput(label="Duration (e.g. 2h, 1d)", default="2h", max_length=30)
+    winners = discord.ui.TextInput(label="Number of winners", default="1", max_length=2)
+    min_level = discord.ui.TextInput(label="Minimum level (0 = none)", default="0", max_length=3, required=False)
+    min_days = discord.ui.TextInput(label="Minimum membership days", default="0", max_length=4, required=False)
+
+    def __init__(self, cog, guild_id, user_id, destination_id):
+        super().__init__(timeout=300)
+        self.cog, self.guild_id, self.user_id = cog, guild_id, user_id
+        self.destination_id = destination_id
+
+    async def on_submit(self, interaction):
+        if (not interaction.guild or interaction.guild.id != self.guild_id
+                or interaction.user.id != self.user_id or is_backup_channel(interaction.channel)):
+            return await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
+        destination = await self.cog.resolve_destination(interaction, None)
+        if (not destination or destination.id != self.destination_id
+                or not await self.cog.can_manage(interaction.user, destination)):
+            return await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
+        try:
+            winners = int(self.winners.value)
+            level = int(self.min_level.value or "0")
+            days = int(self.min_days.value or "0")
+        except ValueError:
+            return await interaction.response.send_message("Enter whole numbers for eligibility and winners.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await self.cog.create_giveaway(interaction.guild, interaction.user, destination,
+            self.duration.value, winners, self.prize.value, min_level=level, min_days=days)
+        await interaction.followup.send(result, ephemeral=True, allowed_mentions=NO_MENTIONS)
+
+
+class GiveawayCreateView(discord.ui.View):
+    def __init__(self, cog):
+        super().__init__(timeout=None)
+        self.cog = cog
+
+    @discord.ui.button(label="Create giveaway", emoji="🎁", style=discord.ButtonStyle.primary,
+                       custom_id="edith:giveaway:create:v1")
+    async def create(self, interaction, button):
+        if not interaction.guild or is_backup_channel(interaction.channel):
+            return await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
+        destination = await self.cog.resolve_destination(interaction, None)
+        if not await self.cog.can_manage(interaction.user, destination):
+            return await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
+        await interaction.response.send_modal(GiveawayCreateModal(
+            self.cog, interaction.guild.id, interaction.user.id, destination.id))
 
 
 def giveaway_embed(g):
@@ -88,6 +148,8 @@ class Giveaways(commands.Cog):
 
     async def cog_load(self):
         self.bot.add_view(GiveawayView(self))
+        self.create_view = GiveawayCreateView(self)
+        self.bot.add_view(self.create_view)
 
     def cog_unload(self):
         self.draw_loop.cancel()
@@ -109,7 +171,10 @@ class Giveaways(commands.Cog):
             backup.mark_dirty(reason="Giveaway update")
 
     async def can_manage(self,member,channel,action="giveaway_manage"):
-        if not channel or channel.id==config.BACKUP_CHANNEL_ID or not await allowed(self.bot,member,action,channel):
+        if (not channel or is_backup_channel(channel) or dedicated_backup_guild(channel.guild.id)
+                or not isinstance(member, discord.Member) or member.bot or member.guild.id != channel.guild.id):
+            return False
+        if not await allowed(self.bot,member,action,channel):
             return False
         perms=channel.permissions_for(member)
         return perms.view_channel and perms.send_messages
@@ -222,40 +287,49 @@ class Giveaways(commands.Cog):
         """Start: .giveawaystart 2h 1 "Prize name" [role] [min_level] [min_days] [channel]"""
         destination=await self.resolve_destination(ctx,channel)
         if not await self.can_manage(ctx.author,destination):
-            return await self.respond(ctx,"You need authorized staff access and permission to post in the giveaway channel.")
+            return await self.respond(ctx,STAFF_ONLY)
+        await ctx.defer(ephemeral=True)
+        result = await self.create_giveaway(ctx.guild, ctx.author, destination, duration,
+            winners, prize, required_role, min_level, min_days)
+        await self.respond(ctx,result)
+
+    async def create_giveaway(self,guild,member,destination,duration,winners,prize,
+                              required_role=None,min_level=0,min_days=0):
+        """One guarded creation path for prefix, slash and the persistent form."""
+        if (not destination or destination.guild.id != guild.id
+                or not await self.can_manage(member,destination)):
+            return STAFF_ONLY
         try:
             seconds=parse_duration(duration)
             if not 1<=winners<=MAX_WINNERS or not 0<=min_level<=MAX_LEVEL or not 0<=min_days<=3650:
                 raise ValueError(f"Use 1–20 winners, level 0–{MAX_LEVEL}, and 0–3650 membership days.")
             if not prize.strip() or len(prize)>150:
                 raise ValueError("Prize must contain 1–150 characters.")
-            if required_role and required_role.guild.id!=ctx.guild.id:
+            if required_role and required_role.guild.id!=guild.id:
                 raise ValueError("Select a role in this server.")
         except ValueError as error:
-            return await self.respond(ctx,str(error))
-        perms=destination.permissions_for(ctx.guild.me)
+            return str(error)
+        perms=destination.permissions_for(guild.me)
         if not (perms.view_channel and perms.send_messages and perms.embed_links):
-            return await self.respond(ctx,"EDITH needs View Channel, Send Messages and Embed Links there.")
-        await ctx.defer(ephemeral=True)
+            return "EDITH needs View Channel, Send Messages and Embed Links there."
         try:
             message=await destination.send("Preparing giveaway…",allowed_mentions=NO_MENTIONS)
         except discord.HTTPException:
-            return await self.respond(ctx,"EDITH could not post in that channel.")
+            return "EDITH could not post in that channel."
         try:
-            await self.db("create",ctx.guild.id,message.id,destination.id,ctx.author.id,prize.strip(),
+            await self.db("create",guild.id,message.id,destination.id,member.id,prize.strip(),
                 int(time.time())+seconds,winners,required_role.id if required_role else 0,min_level,min_days)
         except Exception as exc:
-            # A placeholder can never accept entries without a tracked giveaway.
             try:
                 await message.delete()
             except discord.HTTPException:
                 pass
-            return await self.respond(ctx,str(exc) if isinstance(exc,ValueError) else "Giveaway registration failed.")
+            return str(exc) if isinstance(exc,ValueError) else "Giveaway registration failed."
         self.mark_dirty()
-        async with self.lock_for(ctx.guild.id,message.id):
-            await self.safe_sync(ctx.guild,message.id)
-        await private_security_log(self.bot,ctx.guild,"Giveaway created",f"Host: {ctx.author.id}\nGiveaway: {message.id}")
-        await self.respond(ctx,f"Giveaway created in {destination.mention}. ID: {message.id}")
+        async with self.lock_for(guild.id,message.id):
+            await self.safe_sync(guild,message.id)
+        await private_security_log(self.bot,guild,"Giveaway created",f"Host: {member.id}\nGiveaway: {message.id}")
+        return f"Giveaway created in {destination.mention}. ID: {message.id}"
 
     async def managed_record(self,ctx,message_id,action):
         try:
