@@ -102,9 +102,7 @@ class Bumping(commands.Cog):
             description=f"{timing}\nUse **DISBOARD's /bump** to promote the server.\n"
                 f"Last recorded bumper: {f'<@{bumper}>' if bumper else 'Unknown'}",
             section="DISBOARD")
-        embed.add_field(name="Your current streak",value=str(streak))
-        embed.add_field(name="Personal best",value=str(best))
-        embed.add_field(name="Verified bumps",value=str(total))
+        embed.description += f"\n\n**Streak** {streak} · **Best** {best} · **Bumps** {total}"
         embed.set_footer(text="200 base XP per verified bump • Streak = consecutive server bumps by the same member")
         return embed
 
@@ -220,10 +218,8 @@ class Bumping(commands.Cog):
         embed=member_embed("Bump verified",member,tone="success",section="DISBOARD",
             description=f"**Bumped by:** {member.mention if member else 'Unknown (Discord did not identify the bumper)'}")
         if member:
-            embed.add_field(name="XP reward",value=f"+{result.xp:,} XP" if result.xp else "0 XP (maximum level)")
-            embed.add_field(name="Current streak",value=f"{result.streak} consecutive")
-            embed.add_field(name="Total verified bumps",value=str(result.total))
-            embed.add_field(name="Personal best",value=str(result.best))
+            embed.description += (f"\n**XP** +{result.xp:,} · **Streak** {result.streak} · "
+                                  f"**Bumps** {result.total} · **Best** {result.best}")
         else:
             embed.add_field(name="XP reward",value="Not awarded — bumper could not be verified.",inline=False)
         embed.add_field(name="Next bump",value=f"<t:{ready}:R> (<t:{ready}:t>)",inline=False)
@@ -231,7 +227,11 @@ class Bumping(commands.Cog):
         try:
             payload = await hud_message(embed, member, message.channel, module="DISBOARD",
                 headline="BUMP VERIFIED", metrics=(("XP reward", f"+{result.xp:,}"), ("Streak", str(result.streak)),
-                ("Verified bumps", str(result.total)))) if member else {"embed": embed}
+                ("Verified bumps", str(result.total))),
+                alt=f"Bump verified for {member.display_name}. XP reward {result.xp}; current streak {result.streak}; total verified bumps {result.total}; personal best {result.best}.") if member else {"embed": embed}
+            if "file" in payload:
+                embed.description=f"**Personal best** {result.best} · **Next bump** <t:{ready}:R>"
+                embed.clear_fields()
             await message.channel.send(**payload,allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             pass

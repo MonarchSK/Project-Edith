@@ -3,17 +3,17 @@ import discord
 import config
 
 COLORS = {
-    "neutral": 0x22CFE8,
-    "success": 0x32D9A0,
-    "warning": 0xF5B85B,
-    "danger": 0xFF627D,
+    "neutral": 0x22E6FF,
+    "success": 0x00F5C4,
+    "warning": 0xFFC857,
+    "danger": 0xFF507E,
     "muted": 0x7189A4,
 }
 PANEL_COLORS = {
-    "commands": 0x22CFE8, "tickets": 0x22CFE8, "birthdays": 0xF18BC5,
-    "confessions": 0xA393FF, "colors": 0x32D9A0, "nicknames": 0x6BAEFF,
-    "voice": 0x8A9DFF, "roles": 0x22CFE8, "levels": 0xF5B85B,
-    "rules": 0x32D9A0, "bump": 0xF5B85B,
+    "commands": 0x22E6FF, "tickets": 0x22E6FF, "birthdays": 0xFF43D0,
+    "confessions": 0xB989FF, "colors": 0x00F5C4, "nicknames": 0x67AEFF,
+    "voice": 0x9B8BFF, "roles": 0x22E6FF, "levels": 0xFFC857,
+    "rules": 0x00F5C4, "bump": 0xFFC857,
 }
 PANEL_LABELS = {
     "commands": "Command Matrix", "tickets": "Support", "birthdays": "Birthdays",
@@ -29,11 +29,17 @@ def make_embed(title, description=None, *, tone="neutral", section=None, timesta
     return embed
 
 
+def panel_art_url(module):
+    if module not in PANEL_LABELS:
+        raise KeyError(module)
+    return f"{config.EDITH_BANNER_URL.rsplit('/', 1)[0]}/panel/{module}.png?v=2"
+
+
 def panel_embed(module, title, description, *, banner=True):
     embed = discord.Embed(title=title, description=description, color=PANEL_COLORS[module])
     embed.set_footer(text=f"EDITH 2.0 • {PANEL_LABELS[module]}")
     if banner:
-        embed.set_image(url=config.EDITH_BANNER_URL)
+        embed.set_image(url=panel_art_url(module))
     return embed
 
 

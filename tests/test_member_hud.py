@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import discord
 from PIL import Image
-from core.member_hud import render_hud, hud_message, SIZE
+from core.member_hud import render_hud, hud_message, SIZE, RANK_SIZE, render_rank_hud
 from core.presentation import member_embed, make_embed
 
 
@@ -55,3 +55,30 @@ class MemberHudTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(discord.Asset, "read", new=AsyncMock()) as read:
             self.assertNotIn("file", await hud_message(embed(), member, channel, module="PROGRESSION", headline="LEVEL 25"))
             read.assert_not_awaited()
+
+
+    async def test_landscape_rank_has_no_duplicate_vertical_summary(self):
+        member, channel = self.fixture()
+        details = dict(rank=2,total=1236,level=50,maximum=100,xp=0,needed=15100,
+            messages=938,voice_minutes=153,multiplier="1.0x",next_role="LVL 60 · Nova",progress=0.0)
+        with Image.open(render_rank_hud(sample_avatar(),name=member.display_name,**details)) as im:
+            self.assertEqual(im.size,RANK_SIZE)
+        from cogs.leveling import Leveling
+        cog=Leveling.__new__(Leveling)
+        def make_readout():
+            embed=member_embed("Rank profile",member,"Full compact fallback",section="Leveling")
+            embed.add_field(name="Rank",value="2")
+            return embed,details
+        cog._rank_readout=AsyncMock(side_effect=lambda _:make_readout())
+        with patch.object(discord.Asset,"read",new=AsyncMock(return_value=sample_avatar())):
+            payload=await cog.rank_message(member,channel)
+            self.assertFalse(payload["embed"].fields)
+            self.assertIsNone(payload["embed"].description)
+            self.assertIsNone(payload["embed"].title)
+            self.assertIn("voice time 153 minutes",payload["file"].description)
+            self.assertIn("server rank 2 of 1236",payload["file"].description)
+            payload["file"].close()
+        with patch.object(discord.Asset,"read",new=AsyncMock(side_effect=OSError("CDN"))):
+            payload=await cog.rank_message(member,channel)
+            self.assertNotIn("file",payload)
+            self.assertEqual(payload["embed"].description,"Full compact fallback")

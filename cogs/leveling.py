@@ -561,39 +561,40 @@ class Leveling(commands.Cog):
                 rank_pos = idx + 1
                 break
 
-        booster_badge = "**Active (1.5x XP)**" if is_server_booster(target) else "None (`1.0x`)"
-
         embed = member_embed(
             "Rank profile", target,
             section="Leveling",
             timestamp=datetime.now(timezone.utc)
         )
-        embed.add_field(name="Server rank", value=f"`#{rank_pos}` of `{len(all_users)}`", inline=True)
-        embed.add_field(name="Level", value=f"`{data['level']} / {MAX_LEVEL}`", inline=True)
-        embed.add_field(name="Booster multiplier", value=booster_badge, inline=True)
-        embed.add_field(name="Current XP", value=f"`{data['xp']} / {needed} XP`", inline=True)
-        embed.add_field(name="Messages", value=f"`{data['messages_count']}`", inline=True)
-        embed.add_field(name="Voice time", value=f"`{data['voice_minutes']} mins`", inline=True)
-        embed.add_field(name="Progress" if data["level"] >= MAX_LEVEL else "Progress to next level", value=f"`{bar}`", inline=False)
-
-        upcoming = [lvl for lvl in sorted(MILESTONE_ROLES.keys()) if lvl > data["level"]]
-        if upcoming:
-            embed.add_field(name="Next role unlock", value=f"**{MILESTONE_ROLES[upcoming[0]][0]}** at Level `{upcoming[0]}`", inline=False)
-        else:
-            embed.add_field(name="Rank status", value="All milestone roles unlocked!", inline=False)
-
+        upcoming = [lvl for lvl in sorted(MILESTONE_ROLES) if lvl > data["level"]]
+        perk = MILESTONE_ROLES[upcoming[0]][0] if upcoming else "All milestones unlocked"
+        boost = "1.5x" if is_server_booster(target) else "1.0x"
+        details = dict(rank=rank_pos, total=len(all_users), level=data["level"], maximum=MAX_LEVEL,
+                       xp=data["xp"], needed=needed, messages=data["messages_count"],
+                       voice_minutes=data["voice_minutes"], multiplier=boost, next_role=perk, progress=ratio)
+        # Compact readable fallback; Discord mobile stacks inline fields vertically.
+        embed.description = (
+            f"**LVL {data['level']} / {MAX_LEVEL}** · **Rank #{rank_pos:,} / {len(all_users):,}** · {boost} XP\n"
+            f"**XP** {data['xp']:,} / {needed:,} · {int(ratio*100)}%\n"
+            f"`{bar}`\n"
+            f"**Messages** {data['messages_count']:,} · **Voice** {data['voice_minutes']:,} min\n"
+            f"**Next milestone** {perk}"
+        )
         embed.set_footer(text="EDITH • Leveling")
-        return embed, data, rank_pos, needed, ratio
+        return embed, details
 
     async def _build_rank_embed(self, target: discord.Member) -> discord.Embed:
         return (await self._rank_readout(target))[0]
 
     async def rank_message(self, target, channel):
-        embed, data, rank_pos, needed, ratio = await self._rank_readout(target)
+        embed, details = await self._rank_readout(target)
+        alt = (f"EDITH rank profile for {target.display_name}. Level {details['level']} of {details['maximum']}; "
+               f"server rank {details['rank']} of {details['total']}; XP {details['xp']} of {details['needed']}, "
+               f"{int(details['progress']*100)} percent; XP multiplier {details['multiplier']}; "
+               f"messages {details['messages']}; voice time {details['voice_minutes']} minutes; "
+               f"next milestone: {details['next_role']}.")
         return await hud_message(embed, target, channel, module="PROGRESSION",
-            headline=f"LEVEL {data['level']:02d}", metrics=(("Server rank", f"#{rank_pos}"),
-            ("Current XP", f"{data['xp']:,}"), ("Next level XP", f"{needed:,}" if data["level"] < MAX_LEVEL else "MAX")),
-            progress=ratio)
+            headline=f"LEVEL {details['level']:02d}", rank_details=details, alt=alt, image_only=True)
 
     @commands.command(name="rank")
     async def rank_cmd(self, ctx: commands.Context, member: discord.Member = None):

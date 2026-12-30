@@ -76,7 +76,7 @@ def render_hud(avatar_bytes, *, module, name, headline, metrics=(), progress=Non
     return buffer
 
 
-async def hud_message(embed, member, channel, *, module, headline, metrics=(), progress=None):
+async def hud_message(embed, member, channel, *, module, headline, metrics=(), progress=None, rank_details=None, alt=None, image_only=False):
     """Return normal embed kwargs on missing permissions, CDN failure or rendering error."""
     result = {"embed": embed}
     try:
@@ -94,14 +94,81 @@ async def hud_message(embed, member, channel, *, module, headline, metrics=(), p
             avatar = await asyncio.wait_for(asset.replace(size=128, format="png").read(), timeout=1.5)
             if len(avatar) > 1024 * 1024:
                 return result
-            buf = await asyncio.to_thread(render_hud, avatar, module=module,
-                                          name=member.display_name, headline=headline,
-                                          metrics=metrics, progress=progress)
+            if rank_details is not None:
+                buf = await asyncio.to_thread(render_rank_hud, avatar, name=member.display_name,
+                                              **rank_details)
+            else:
+                buf = await asyncio.to_thread(render_hud, avatar, module=module,
+                                              name=member.display_name, headline=headline,
+                                              metrics=metrics, progress=progress)
         result["file"] = discord.File(buf, filename="edith-hud.png",
-                                      description=f"EDITH {module.lower()} status for {member.display_name}"[:256])
+                                      description=(alt or f"EDITH {module.lower()} status for {member.display_name}")[:1024])
         embed.set_image(url="attachment://edith-hud.png")
         embed.set_thumbnail(url=None)
+        if image_only:
+            # Complete accessible equivalent is provided in the attachment description.
+            embed.clear_fields()
+            embed.description = None
+            embed.title = None
+            embed.remove_author()
     except Exception:
         # A cosmetic feature must never stop a reward or notification.
         return {"embed": embed}
     return result
+
+
+RANK_SIZE = (960, 328)
+
+
+def render_rank_hud(avatar_bytes, *, name, rank, total, level, maximum, xp, needed,
+                    messages, voice_minutes, multiplier, next_role, progress):
+    """A complete landscape profile: no essential stats are relegated to the embed."""
+    im = Image.new("RGB", RANK_SIZE, "#080D19")
+    d = ImageDraw.Draw(im)
+    cyan, pink, muted, white = "#22E6FF", "#FF43D0", "#A5BBD1", "#F4F9FF"
+    d.polygon([(1,1),(931,1),(958,28),(958,326),(28,326),(1,299)],
+              fill="#101A2A", outline="#36536D", width=2)
+    # Subtle pattern and angular accents, away from the data.
+    for y in range(22, 305, 22):
+        d.line((17,y,943,y), fill="#142335", width=1)
+    d.line((2,1,365,1), fill=cyan, width=5)
+    d.line((730,326,958,326), fill=pink, width=5)
+    d.line((938,30,938,101), fill=pink, width=3)
+    d.polygon([(44,43),(189,43),(216,70),(216,215),(189,242),(44,242),(17,215),(17,70)],
+              fill="#203448", outline=cyan, width=3)
+    with Image.open(io.BytesIO(avatar_bytes)) as source:
+        if source.width > 1024 or source.height > 1024:
+            raise ValueError("Unexpected avatar dimensions")
+        portrait = ImageOps.fit(source.convert("RGB"), (174,174))
+    mask = Image.new("L", (174,174), 0)
+    ImageDraw.Draw(mask).polygon([(16,0),(157,0),(173,16),(173,157),(157,173),(16,173),(0,157),(0,16)], fill=255)
+    im.paste(portrait, (30,56), mask)
+    d.line((46,247,188,247), fill=pink, width=3)
+    d.text((117,268), "SERVER RANK", font=font(17), fill=muted, anchor="ma")
+    rank_text, f = fit(d, f"#{rank:,} / {total:,}", 23, 190)
+    d.text((117,290), rank_text, font=f, fill=white, anchor="ma")
+    x = 244
+    d.text((x,19), "EDITH // PROGRESSION", font=font(19), fill=cyan)
+    member_name, f = fit(d, name, 27, 675)
+    d.text((x,46), member_name, font=f, fill=white)
+    d.text((x,79), f"LEVEL {level:02d} / {maximum}", font=font(43), fill=cyan)
+    ratio = min(1.0, max(0.0, float(progress)))
+    d.text((x,135), f"XP  {xp:,} / {needed:,}" if level < maximum else f"XP  {xp:,} · MAX LEVEL", font=font(22), fill=white)
+    d.text((917,135), f"{int(ratio*100)}%", font=font(22), fill=cyan, anchor="ra")
+    for i in range(24):
+        sx = x + 28*i
+        d.polygon([(sx,169),(sx+23,169),(sx+18,188),(sx-5,188)],
+                  fill=cyan if i < int(ratio*24) else "#293D54")
+    for i,(label,value) in enumerate((("MESSAGES",f"{messages:,}"),("VOICE TIME",f"{voice_minutes:,} min"),("XP BOOST",multiplier))):
+        sx = x + i*230
+        d.rectangle((sx,206,sx+212,263), fill="#18283B", outline="#304A63")
+        d.text((sx+10,212), label, font=font(16), fill=muted)
+        v,f=fit(d,value,25,193)
+        d.text((sx+10,231), v, font=f, fill=white)
+    d.text((x,282), "NEXT MILESTONE", font=font(16), fill=pink)
+    perk, f=fit(d,next_role,23,470)
+    d.text((x+196,277), perk, font=f, fill=white)
+    buf=io.BytesIO()
+    im.save(buf, format="PNG", optimize=True)
+    buf.seek(0)
+    return buf

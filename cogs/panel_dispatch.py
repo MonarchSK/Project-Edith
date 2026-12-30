@@ -84,8 +84,9 @@ def levels_embed():
     from core.progression import MILESTONE_ROLES, MAX_LEVEL
     from cogs.leveling import BOOSTER_XP_MULTIPLIER
     embed = panel_embed("levels", "EDITH // Rank Milestones", "**Earn XP. Unlock ranks.**\nChat, join voice lounges, bump through DISBOARD and claim XP drops.")
+    rewards = [f"**LVL {level:02d}** {role.split(' · ',1)[-1]}" for level, (role, _) in MILESTONE_ROLES.items()]
     embed.add_field(name="Milestone rewards", value="\n".join(
-        f"**LVL {level:02d}**  —  {role.split(' · ',1)[-1]}" for level, (role, _) in MILESTONE_ROLES.items()), inline=False)
+        " · ".join(rewards[i:i+3]) for i in range(0,len(rewards),3)), inline=False)
     embed.set_footer(text=f"Max level {MAX_LEVEL} • Server boosters: {BOOSTER_XP_MULTIPLIER}× XP • /rank")
     return embed
 

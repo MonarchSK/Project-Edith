@@ -7,6 +7,8 @@ from aiohttp import web
 import config
 from core.routing import CHANNEL_FIELDS, configured_channel, private_log_channel, dedicated_backup_guild
 from core.security import private_security_log
+from core.panel_art import panel_art
+from core.presentation import PANEL_LABELS
 from .auth import DiscordOAuth, Sessions, OAuthError
 from .store import DashboardStore
 from . import views
@@ -157,7 +159,7 @@ class Dashboard:
             web.post("/logout",self.logout),web.get("/servers",self.servers),
             web.get(r"/servers/{guild_id:\d+}",self.guild_page),
             web.post(r"/servers/{guild_id:\d+}/settings/{section}",self.save_settings),
-            web.get("/assets/dashboard.css",self.css),web.get("/assets/edith-banner.jpg",self.banner),web.get("/healthz",self.health)
+            web.get("/assets/dashboard.css",self.css),web.get("/assets/edith-banner.jpg",self.banner),web.get("/assets/panel/{module}.png",self.module_banner),web.get("/healthz",self.health)
         ])
         return app
 
@@ -218,6 +220,12 @@ class Dashboard:
 
     async def banner(self,request):
         return web.FileResponse(Path(__file__).with_name("edith-banner.jpg"))
+
+    async def module_banner(self,request):
+        module=request.match_info["module"]
+        if module not in PANEL_LABELS:
+            raise web.HTTPNotFound()
+        return web.Response(body=await asyncio.to_thread(panel_art,module),content_type="image/png")
 
     async def health(self,request):
         return web.Response(text="ok" if self.bot.is_ready() else "starting",status=200 if self.bot.is_ready() else 503)
