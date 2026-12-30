@@ -1,5 +1,6 @@
 import os
 import asyncio
+from core.presentation import panel_embed, styled_embed
 import discord
 from core.presentation import make_embed
 from discord import app_commands
@@ -111,7 +112,9 @@ class Welcome(commands.Cog):
         if dashboard and dashboard.service:
             origin=dashboard.service.config.public_url
             text+=f"\n\n[EDITH Terms]({origin}/terms) · [Privacy Policy]({origin}/privacy)"
-        return make_embed(f"Join {guild.name}",text,section=f"Registration • rules v{RULES_VERSION}")
+        embed = panel_embed("rules", f"Join {guild.name}", text, banner=False)
+        embed.set_footer(text=f"EDITH 2.0 • Registration • rules v{RULES_VERSION}")
+        return embed
 
     def dirty_onboarding(self):
         backup=self.bot.get_cog("DiscordMemoryBackup")
@@ -370,7 +373,7 @@ class Welcome(commands.Cog):
     @app_commands.describe(channel="Channel where the welcome message should be published")
     async def slash_welcome(self, interaction: discord.Interaction, channel: discord.TextChannel = None):
         if not await allowed(self.bot,interaction.user,"broadcast"):
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="⛔ Authority Clearance Required",
                 description="This protocol is restricted to **Administrators**, **Directors**, and **Authority Staff**.",
                 color=discord.Color.red()

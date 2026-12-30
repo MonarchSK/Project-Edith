@@ -1,4 +1,5 @@
 import os
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -57,12 +58,25 @@ REVIVE_ROLE_NAME = "Revive Pings"
 # =====================================================================
 # Assets, Graphics & Banners
 # =====================================================================
+def brand_banner_url():
+    # Use a valid public deployment origin, otherwise the project's canonical asset host.
+    origin = os.getenv("DASHBOARD_PUBLIC_URL", "").strip().rstrip("/")
+    try:
+        parsed = urlsplit(origin)
+        if (parsed.scheme == "https" and parsed.hostname and not parsed.username
+                and not parsed.password and not parsed.path and not parsed.query and not parsed.fragment):
+            return origin + "/assets/edith-banner.jpg"
+    except ValueError:
+        pass
+    return "https://edith-uema.onrender.com/assets/edith-banner.jpg"
+
+EDITH_BANNER_URL = brand_banner_url()
 DEFAULT_ICON = "https://cdn.discordapp.com/emojis/853989392277569566.gif?quality=lossless"
-TICKET_BANNER = "https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?auto=format&fit=crop&w=1000&q=80"
-BDAY_BANNER = "https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&w=1000&q=80"
-CONFESSION_BANNER = "https://images.unsplash.com/photo-1518495973542-4542c06a5843?auto=format&fit=crop&w=1000&q=80"
-COLOR_BANNER = "https://images.unsplash.com/photo-1550684848-fac1c5b4e853?auto=format&fit=crop&w=1000&q=80"
-WELCOME_BANNER = "https://images.unsplash.com/photo-1511512578047-dfb367046420?auto=format&fit=crop&w=1000&q=80"
+TICKET_BANNER = EDITH_BANNER_URL
+BDAY_BANNER = EDITH_BANNER_URL
+CONFESSION_BANNER = EDITH_BANNER_URL
+COLOR_BANNER = EDITH_BANNER_URL
+WELCOME_BANNER = EDITH_BANNER_URL
 
 LEVEL_UP_SOUND_FILE = os.getenv("LEVEL_UP_SOUND_FILE", "assets/levelup.mp3").strip()
 

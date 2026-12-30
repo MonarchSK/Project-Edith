@@ -3,6 +3,7 @@ import io
 import re
 import random
 import asyncio
+from core.presentation import panel_embed, styled_embed
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -177,7 +178,7 @@ async def create_locked_channel(
             await channel.delete(reason="Ticket registration failed")
             return None
 
-    embed = discord.Embed(
+    embed = styled_embed(
         title=title,
         description=f"🔒 **Locked Private Session**\nAuthorized Viewers: {member.mention}, Authorized staff & Server Administrators.\n",
         color=color,
@@ -458,31 +459,14 @@ class Tickets(commands.Cog):
         self.bot.add_view(ActiveTicketControls())
 
     def create_panel_embed(self) -> discord.Embed:
-        embed = discord.Embed(
-            title="🛠️ Server Dispatch & Assistance Hub",
-            description=(
-                "Choose the appropriate category below to open a private session.\n\n"
-                "• **🎫 General Support:** Get direct assistance from server staff.\n"
-                "• **📝 Apply Team:** Fill out a staff interview questionnaire.\n"
-                "• **💡 Suggestion:** Submit ideas and features for the community.\n"
-                "• **⚠️ Bot Complaints:** Privately report bot bugs, failures, or issues."
-            ),
-            color=discord.Color.from_rgb(88, 101, 242)
-        )
-        if getattr(config, "DEFAULT_ICON", None):
-            embed.set_thumbnail(url=config.DEFAULT_ICON)
-        if getattr(config, "TICKET_BANNER", None):
-            embed.set_image(url=config.TICKET_BANNER)
-
-        embed.add_field(
-            name="🔒 Privacy & Security",
-            value=(
-                "Private tickets are visible to **you**, authorized staff and server administrators.\n"
-                "On closing, EDITH attempts to archive a transcript and send a DM copy."
-            ),
-            inline=False
-        )
-        embed.set_footer(text="Click a button below to launch a private channel")
+        embed = panel_embed("tickets", "EDITH // Support Dispatch",
+            "Open a private session with server staff.\n\n"
+            "🎫 **General Support** · Get assistance\n"
+            "📝 **Apply Team** · Staff application\n"
+            "💡 **Suggestion** · Community ideas\n"
+            "⚠️ **Bot Complaints** · Report issues")
+        embed.add_field(name="🔒 Privacy & security", value=
+            "Only you and authorized staff can view your ticket. On closing, EDITH attempts to archive and DM a transcript.", inline=False)
         return embed
 
     @commands.command(name="ticket_panel")

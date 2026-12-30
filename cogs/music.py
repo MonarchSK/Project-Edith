@@ -5,6 +5,7 @@ import shutil
 import asyncio
 import collections
 import random
+from core.presentation import styled_embed
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -333,7 +334,7 @@ class GuildMusicState:
         if not self.current_song or not self.text_channel:
             return
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title="🎵 AtomMusic // Active Playback",
             description=f"[{self.current_song.title}]({self.current_song.webpage_url})",
             color=discord.Color.from_rgb(0, 204, 255)
@@ -466,7 +467,7 @@ class Music(commands.Cog):
         state.queue.append(song)
 
         if vc.is_playing() or vc.is_paused():
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="📑 Added to Queue",
                 description=f"[{song.title}]({song.webpage_url})\n\n• **Duration:** `{song.format_duration()}`\n• **Queue Position:** `#{len(state.queue)}`",
                 color=discord.Color.green()
@@ -503,7 +504,7 @@ class Music(commands.Cog):
             pass
 
         if vc.is_playing() or vc.is_paused():
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="📑 Added to Queue",
                 description=f"[{song.title}]({song.webpage_url})\n\n• **Duration:** `{song.format_duration()}`\n• **Queue Position:** `#{len(state.queue)}`",
                 color=discord.Color.green()
@@ -545,7 +546,7 @@ class Music(commands.Cog):
             await ctx.send("❌ The music queue is currently empty.", delete_after=5)
             return
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title="🎼 Active Playback Queue",
             color=discord.Color.blue()
         )
@@ -565,3 +566,4 @@ class Music(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Music(bot))
+

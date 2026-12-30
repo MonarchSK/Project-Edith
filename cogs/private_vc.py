@@ -1,4 +1,5 @@
 import asyncio
+from core.presentation import panel_embed
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -516,36 +517,9 @@ class PrivateVC(commands.Cog):
                     await self.delete_private_vc(before.channel, reason="All users left Private VC")
 
     def create_panel_embed(self, guild: discord.Guild) -> discord.Embed:
-        director_name = getattr(config, "DIRECTOR_ROLE_NAME", "Director")
-        embed = discord.Embed(
-            title="🔒 Private Voice Lounge Terminal",
-            description=(
-                "Create your own locked, invite-only voice channel on demand.\n\n"
-                "**Security & Access Rules:**\n"
-                "• **Invite-Only:** Only **you** and **members you explicitly invite** can connect.\n"
-                f"• **Staff Clearance:** **Administrators**, **@{director_name}**, and **Authority** roles have full clearance to join or remove any Private VC.\n"
-                "• **Auto-Cleanup:** Your voice channel is automatically deleted the moment the last member leaves."
-            ),
-            color=discord.Color.from_rgb(88, 101, 242),
-            timestamp=datetime.now(timezone.utc)
-        )
-        if guild.icon:
-            embed.set_thumbnail(url=guild.icon.url)
-        if getattr(config, "TICKET_BANNER", None):
-            embed.set_image(url=config.TICKET_BANNER)
-
-        embed.add_field(
-            name="🎛️ Terminal Controls",
-            value=(
-                "• **➕ Create Private VC:** Launch your locked voice room.\n"
-                "• **📩 Invite Member:** Grant specific members permission to join.\n"
-                "• **🚫 Remove Member:** Kick a user from your VC and revoke their invite.\n"
-                "• **🗑️ Delete VC:** Immediately close your VC (or Authority override)."
-            ),
-            inline=False
-        )
-        embed.set_footer(text="Project-Edith • Private Voice Matrix")
-        return embed
+        return panel_embed("voice", "EDITH // Private Voice",
+            "Create a locked voice room, invite or remove members, and close your room.\n\n"
+            "🔒 Invited members and authorized staff can access it. Empty rooms are removed automatically.")
 
     async def provision_private_vc_hub(self, guild: discord.Guild) -> discord.TextChannel | None:
         """Creates the #private-vc text channel (read-only for members, interactive buttons enabled) and posts the panel."""

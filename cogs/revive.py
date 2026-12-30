@@ -1,6 +1,7 @@
 import time
 import random
 import asyncio
+from core.presentation import styled_embed
 import discord
 from core.presentation import make_embed
 from discord import app_commands
@@ -193,7 +194,7 @@ class Revive(commands.Cog):
     @app_commands.describe(topic="Optional custom question or topic to start discussion")
     async def slash_revive(self, interaction: discord.Interaction, topic: str = None):
         if not await allowed(self.bot,interaction.user,"revive"):
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="⛔ Authority Clearance Required",
                 description="The chat revive command is restricted to **Administrators**, **Directors**, and **Authority Staff**.",
                 color=discord.Color.red()
@@ -204,7 +205,7 @@ class Revive(commands.Cog):
         can_revive, remaining, time_str = await self.get_cooldown_status(interaction.guild_id)
         if not can_revive:
             ready_epoch = int(time.time()) + remaining
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="⏳ Revive Cooldown Active",
                 description=f"The chat revive protocol is on cooldown.\nYou can awaken chat again in **{time_str}** (<t:{ready_epoch}:R>).",
                 color=discord.Color.orange()
@@ -247,7 +248,7 @@ class Revive(commands.Cog):
         can_revive, remaining, time_str = await self.get_cooldown_status(ctx.guild.id)
         if not can_revive:
             ready_epoch = int(time.time()) + remaining
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="⏳ Revive Cooldown Active",
                 description=f"Chat revive is cooling down.\nYou can awaken chat again in **{time_str}** (<t:{ready_epoch}:R>).",
                 color=discord.Color.orange()

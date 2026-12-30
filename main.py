@@ -133,7 +133,7 @@ async def update_command_channel_panel(bot: commands.Bot, guild: discord.Guild, 
             async for p in channel.pins():
                 if p.author == bot.user and p.embeds:
                     title = p.embeds[0].title or ""
-                    if any(term in title for term in ["Active Command Roster", "Command Matrix", "Command Roster", "EDITH command directory", PANEL_TITLE]):
+                    if any(term in title for term in ["Active Command Roster", "Command Matrix", "Command Roster", "EDITH command directory", "EDITH · Commands", PANEL_TITLE]):
                         target_msg = p
                         break
         except Exception:
@@ -143,7 +143,7 @@ async def update_command_channel_panel(bot: commands.Bot, guild: discord.Guild, 
             async for msg in channel.history(limit=50):
                 if msg.author == bot.user and msg.embeds:
                     title = msg.embeds[0].title or ""
-                    if any(term in title for term in ["Active Command Roster", "Command Matrix", "Command Roster", "EDITH command directory", PANEL_TITLE]):
+                    if any(term in title for term in ["Active Command Roster", "Command Matrix", "Command Roster", "EDITH command directory", "EDITH · Commands", PANEL_TITLE]):
                         target_msg = msg
                         break
 

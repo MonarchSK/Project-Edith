@@ -1,6 +1,7 @@
 import time
 import random
 import asyncio
+from core.presentation import styled_embed
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -67,7 +68,7 @@ class AFK(commands.Cog):
         except discord.Forbidden:
             pass
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title="💤 Status: AFK Set",
             description=(
                 f"{member.mention} is now marked as **AFK**.\n\n"
@@ -155,7 +156,7 @@ class AFK(commands.Cog):
                 except discord.Forbidden:
                     pass
 
-                embed = discord.Embed(
+                embed = styled_embed(
                     title="👋 Welcome Back!",
                     description=(
                         f"{message.author.mention}, your AFK status has been cleared.\n"
@@ -186,7 +187,7 @@ class AFK(commands.Cog):
 
                 if target_afk:
                     reason, afk_time = target_afk
-                    embed = discord.Embed(
+                    embed = styled_embed(
                         title="💤 Member is AFK",
                         description=(
                             f"**{mentioned.display_name}** went AFK <t:{afk_time}:R>.\n\n"

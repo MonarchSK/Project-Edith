@@ -2,6 +2,7 @@ import os
 import re
 import asyncio
 import collections
+from core.presentation import styled_embed
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -171,7 +172,7 @@ class Moderation(commands.Cog):
         except discord.HTTPException:
             await ctx.send("Purge was interrupted; some messages may have been deleted.",delete_after=5)
             return
-        embed = discord.Embed(
+        embed = styled_embed(
             title="⚡ Messages Purged",
             description=f"Purged **{count}** messages from {ctx.channel.mention}." + (f" (Author: {member.mention})" if member else "") + f"\n\n⏳ *Self-destructing in {CONFIRMATION_DELETE_DELAY}s.*",
             color=discord.Color.teal(),
@@ -204,7 +205,7 @@ class Moderation(commands.Cog):
         except discord.HTTPException:
             await interaction.followup.send("Purge was interrupted; some messages may have been deleted.",ephemeral=True)
             return
-        embed = discord.Embed(
+        embed = styled_embed(
             title="⚡ Messages Purged",
             description=f"Purged **{count}** messages from {interaction.channel.mention}." + (f" (Author: {member.mention})" if member else ""),
             color=discord.Color.teal(),
@@ -249,7 +250,7 @@ class Moderation(commands.Cog):
         except Exception:
             pass
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title="⚠️ Infraction Issued",
             description=f"{member.mention} was warned by {ctx.author.mention}.\n\n• **Reason:** {reason}\n• **Total Warnings:** `{warn_count}`",
             color=discord.Color.gold(),
@@ -291,7 +292,7 @@ class Moderation(commands.Cog):
         except Exception:
             pass
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title="⚠️ Infraction Issued",
             description=f"{member.mention} was warned by {interaction.user.mention}.\n\n• **Reason:** {reason}\n• **Total Warnings:** `{warn_count}`",
             color=discord.Color.gold(),
@@ -324,7 +325,7 @@ class Moderation(commands.Cog):
                 await ctx.send("Enable DMs or use /warnings.",delete_after=5)
             return
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title=f"📋 Infraction History — {target.display_name}",
             color=discord.Color.orange(),
             timestamp=datetime.now(timezone.utc)
@@ -367,7 +368,7 @@ class Moderation(commands.Cog):
             await interaction.response.send_message(f"✅ {target.mention} has a spotless record (0 warnings).", ephemeral=True)
             return
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title=f"📋 Infraction History — {target.display_name}",
             color=discord.Color.orange(),
             timestamp=datetime.now(timezone.utc)
@@ -405,7 +406,7 @@ class Moderation(commands.Cog):
         if backup_cog and hasattr(backup_cog, "mark_dirty"):
             backup_cog.mark_dirty(reason="Cleared User Warnings")
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title="🧹 Infractions Wiped",
             description=f"All recorded infractions for {member.mention} have been cleared by {ctx.author.mention}.",
             color=discord.Color.green(),
@@ -432,7 +433,7 @@ class Moderation(commands.Cog):
         if backup_cog and hasattr(backup_cog, "mark_dirty"):
             backup_cog.mark_dirty(reason="Cleared User Warnings")
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title="🧹 Infractions Wiped",
             description=f"All recorded infractions for {member.mention} have been cleared by {interaction.user.mention}.",
             color=discord.Color.green(),
@@ -469,7 +470,7 @@ class Moderation(commands.Cog):
 
         try:
             await member.timeout(until, reason=f"By {ctx.author.name}: {reason}")
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="🔇 Member Timed Out",
                 description=f"{member.mention} has been silenced for **{duration}** (<t:{int(until.timestamp())}:R>).\n\n• **Reason:** {reason}\n• **Moderator:** {ctx.author.mention}",
                 color=discord.Color.red(),
@@ -500,7 +501,7 @@ class Moderation(commands.Cog):
         until = datetime.now(timezone.utc) + timedelta(seconds=secs)
         try:
             await member.timeout(until, reason=f"By {interaction.user.name}: {reason}")
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="🔇 Member Timed Out",
                 description=f"{member.mention} has been silenced for **{duration}** (<t:{int(until.timestamp())}:R>).\n\n• **Reason:** {reason}\n• **Moderator:** {interaction.user.mention}",
                 color=discord.Color.red(),
@@ -524,7 +525,7 @@ class Moderation(commands.Cog):
 
         try:
             await member.timeout(None, reason=f"Lifted by {ctx.author.name}: {reason}")
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="🔊 Timeout Lifted",
                 description=f"{member.mention}'s timeout was removed by {ctx.author.mention}.\n**Reason:** {reason}",
                 color=discord.Color.green(),
@@ -546,7 +547,7 @@ class Moderation(commands.Cog):
             return
         try:
             await member.timeout(None, reason=f"Lifted by {interaction.user.name}: {reason}")
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="🔊 Timeout Lifted",
                 description=f"{member.mention}'s timeout was removed by {interaction.user.mention}.\n**Reason:** {reason}",
                 color=discord.Color.green(),
@@ -578,7 +579,7 @@ class Moderation(commands.Cog):
 
         try:
             await member.kick(reason=f"Kicked by {ctx.author.name}: {reason}")
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="👢 Member Kicked",
                 description=f"{member.mention} (`{member.id}`) was kicked by {ctx.author.mention}.\n**Reason:** {reason}",
                 color=discord.Color.orange(),
@@ -601,7 +602,7 @@ class Moderation(commands.Cog):
 
         try:
             await member.kick(reason=f"Kicked by {interaction.user.name}: {reason}")
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="👢 Member Kicked",
                 description=f"{member.mention} (`{member.id}`) was kicked by {interaction.user.mention}.\n**Reason:** {reason}",
                 color=discord.Color.orange(),
@@ -643,7 +644,7 @@ class Moderation(commands.Cog):
 
         try:
             await ctx.guild.ban(target, reason=f"Banned by {ctx.author.name}: {reason}", delete_message_days=1)
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="🔨 Member Banned",
                 description=f"**Target:** {target.mention} (`{target.id}`)\n**Enforcing Mod:** {ctx.author.mention}\n**Reason:** {reason}",
                 color=discord.Color.dark_red(),
@@ -668,7 +669,7 @@ class Moderation(commands.Cog):
 
         try:
             await interaction.guild.ban(member, reason=f"Banned by {interaction.user.name}: {reason}", delete_message_days=1)
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="🔨 Member Banned",
                 description=f"**Target:** {member.mention} (`{member.id}`)\n**Enforcing Mod:** {interaction.user.mention}\n**Reason:** {reason}",
                 color=discord.Color.dark_red(),
@@ -689,7 +690,7 @@ class Moderation(commands.Cog):
         try:
             user = await self.bot.fetch_user(user_id)
             await ctx.guild.unban(user, reason=f"Pardoned by {ctx.author.name}: {reason}")
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="🔓 Member Unbanned",
                 description=f"**User:** {user.name} (`{user.id}`)\n**Authorized By:** {ctx.author.mention}\n**Reason:** {reason}",
                 color=discord.Color.green(),
@@ -711,7 +712,7 @@ class Moderation(commands.Cog):
             uid = int(user_id.strip())
             user = await self.bot.fetch_user(uid)
             await interaction.guild.unban(user, reason=f"Pardoned by {interaction.user.name}: {reason}")
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="🔓 Member Unbanned",
                 description=f"**User:** {user.name} (`{user.id}`)\n**Authorized By:** {interaction.user.mention}\n**Reason:** {reason}",
                 color=discord.Color.green(),

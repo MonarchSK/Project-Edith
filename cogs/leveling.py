@@ -8,7 +8,7 @@ import random
 import asyncio
 import collections
 import discord
-from core.presentation import make_embed
+from core.presentation import make_embed, styled_embed
 from discord import app_commands
 from discord.ext import commands, tasks
 from datetime import datetime, timezone
@@ -139,7 +139,7 @@ class XpDropClaimView(discord.ui.View):
 
         await self.cog.add_xp(user, self.xp_amount, reason="Random XP Drop Claim", channel=interaction.channel)
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title="🎁 XP Drop Claimed!",
             description=(
                 f"**{user.mention}** reacted first and claimed **+{self.xp_amount} XP**!\n"
@@ -162,7 +162,7 @@ class XpDropClaimView(discord.ui.View):
             for child in self.children:
                 child.disabled = True
                 child.label = "Expired"
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="📦 XP Drop Expired",
                 description="Nobody claimed this supply drop in time.\n\n⏳ *Disappearing in 5 seconds.*",
                 color=discord.Color.dark_grey()
@@ -383,7 +383,7 @@ class Leveling(commands.Cog):
             rarity = "📦 XP SUPPLY DROP"
             color = discord.Color.teal()
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title=rarity,
             description=(
                 f"A wild supply drop has appeared in chat!\n\n"
@@ -417,7 +417,7 @@ class Leveling(commands.Cog):
         top_typer = max(all_records, key=lambda r: r[4]) if all_records else None
         top_voice = max(all_records, key=lambda r: r[5]) if all_records else None
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title="📈 Project-Edith // Weekly Community Level Report",
             description=(
                 f"Weekly leaderboard digest and cumulative activity standings for **{guild.name}**.\n"

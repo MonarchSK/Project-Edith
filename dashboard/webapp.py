@@ -157,7 +157,7 @@ class Dashboard:
             web.post("/logout",self.logout),web.get("/servers",self.servers),
             web.get(r"/servers/{guild_id:\d+}",self.guild_page),
             web.post(r"/servers/{guild_id:\d+}/settings/{section}",self.save_settings),
-            web.get("/assets/dashboard.css",self.css),web.get("/healthz",self.health)
+            web.get("/assets/dashboard.css",self.css),web.get("/assets/edith-banner.jpg",self.banner),web.get("/healthz",self.health)
         ])
         return app
 
@@ -215,6 +215,9 @@ class Dashboard:
 
     async def css(self,request):
         return web.Response(text=STATIC.read_text(encoding="utf-8"),content_type="text/css")
+
+    async def banner(self,request):
+        return web.FileResponse(Path(__file__).with_name("edith-banner.jpg"))
 
     async def health(self,request):
         return web.Response(text="ok" if self.bot.is_ready() else "starting",status=200 if self.bot.is_ready() else 503)

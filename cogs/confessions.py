@@ -1,5 +1,6 @@
 import os
 from datetime import datetime, timezone
+from core.presentation import panel_embed, styled_embed
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -57,7 +58,7 @@ class ConfessionModal(discord.ui.Modal, title="🤫 Anonymous Confession"):
         if backup_cog and hasattr(backup_cog, "mark_dirty"):
             backup_cog.mark_dirty(reason="Anonymous Confession Logged")
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title=f"🤫 Confession #{cid}",
             description=content,
             color=discord.Color.from_rgb(113, 54, 186),
@@ -102,19 +103,9 @@ class Confessions(commands.Cog):
         return  # Core migration owns schema creation.
 
     def create_panel_embed(self) -> discord.Embed:
-        embed = discord.Embed(
-            title="🤫 Confessions Booth Plugin",
-            description="Share your thoughts anonymously with the community. Click below to launch the modal form.",
-            color=discord.Color.from_rgb(113, 54, 186)
-        )
-        if getattr(config, "DEFAULT_ICON", None):
-            embed.set_thumbnail(url=config.DEFAULT_ICON)
-        if getattr(config, "CONFESSION_BANNER", None):
-            embed.set_image(url=config.CONFESSION_BANNER)
-
-        embed.add_field(name="Security", value="Your name is not included in the public confession.\nPlease do not include private information.", inline=False)
-        embed.set_footer(text="Confessions Booth • Anonymous & Secure")
-        return embed
+        return panel_embed("confessions", "EDITH // Confessions",
+            "Share your thoughts anonymously with the community.\n\n"
+            "🔒 Your name is not included in the public post. Never include private information.")
 
     @commands.command(name="confession_panel")
     @commands.has_permissions(administrator=True)

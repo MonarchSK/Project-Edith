@@ -1,6 +1,6 @@
 import re
 import discord
-from core.presentation import make_embed
+from core.presentation import make_embed, styled_embed
 from discord import app_commands
 from discord.ext import commands
 from datetime import datetime, timezone
@@ -199,7 +199,7 @@ class Announcements(commands.Cog):
     @app_commands.describe(channel="Target channel for announcement")
     async def slash_announce(self, interaction: discord.Interaction, channel: discord.TextChannel = None):
         if not await allowed(self.bot,interaction.user,"broadcast"):
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="⛔ Authority Clearance Required",
                 description="This protocol is strictly reserved for **Administrators**, **Directors**, and **Authority Staff**.",
                 color=discord.Color.red()

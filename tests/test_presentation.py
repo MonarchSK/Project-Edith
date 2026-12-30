@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import config
-from core.presentation import make_embed, COLORS
+from core.presentation import make_embed, COLORS, PANEL_COLORS, panel_embed, styled_embed
 from main import UtilityBot, resolve_or_create_commands_channel
 
 
@@ -14,6 +14,18 @@ class PresentationTests(unittest.TestCase):
             self.assertEqual(embed.color.value, color)
             self.assertEqual(embed.footer.text, "EDITH • Test module")
             self.assertEqual(embed.description, "Message")
+
+
+    def test_panel_identity_and_semantic_colors(self):
+        import discord
+        for module, color in PANEL_COLORS.items():
+            embed = panel_embed(module, "Panel", "Action")
+            self.assertEqual(embed.color.value, color)
+            self.assertEqual(embed.image.url, config.EDITH_BANNER_URL)
+            self.assertTrue(embed.footer.text.startswith("EDITH 2.0"))
+        self.assertFalse(panel_embed("rules", "Rules", "Accept", banner=False).image.url)
+        self.assertEqual(styled_embed(color=discord.Color.red()).color.value, COLORS["danger"])
+        self.assertEqual(styled_embed(color=0x123456).color.value, 0x123456)
 
 
 class ChannelPreservationTests(unittest.IsolatedAsyncioTestCase):

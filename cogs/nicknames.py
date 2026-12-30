@@ -1,3 +1,4 @@
+from core.presentation import panel_embed, styled_embed
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -52,7 +53,7 @@ class NicknameModal(discord.ui.Modal, title="Update Server Nickname"):
         # Check level requirement
         current_level = await get_user_level(self.cog.bot, member.guild.id, member.id)
         if current_level < REQUIRED_NICKNAME_LEVEL and not is_privileged_override(member):
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="🔒 Level Requirement Not Met",
                 description=(
                     f"You must be at least **Level {REQUIRED_NICKNAME_LEVEL}** to change your server nickname.\n\n"
@@ -98,7 +99,7 @@ class NicknameModal(discord.ui.Modal, title="Update Server Nickname"):
 
             await member.edit(nick=target_nick, reason=f"Self-service nickname update (Level {current_level})")
 
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="✅ Server Nickname Updated",
                 description=(
                     f"Your server identity has been successfully modified.\n\n"
@@ -136,7 +137,7 @@ class NicknamePanelView(discord.ui.View):
         current_level = await get_user_level(self.cog.bot, member.guild.id, member.id)
 
         if current_level < REQUIRED_NICKNAME_LEVEL and not is_privileged_override(member):
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="🔒 Level 10 Required",
                 description=(
                     f"Custom nickname modification is reserved for experienced server operatives.\n\n"
@@ -195,7 +196,7 @@ class NicknamePanelView(discord.ui.View):
             else:
                 await member.edit(nick=None, reason="Self-service nickname reset to default")
 
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="🔄 Nickname Reset",
                 description=f"Your nickname has been cleared and restored to **{member.name}**.",
                 color=discord.Color.blue()
@@ -216,7 +217,7 @@ class NicknamePanelView(discord.ui.View):
         current_level = await get_user_level(self.cog.bot, member.guild.id, member.id)
         is_eligible = current_level >= REQUIRED_NICKNAME_LEVEL or is_privileged_override(member)
 
-        embed = discord.Embed(
+        embed = styled_embed(
             title="⭐ Nickname Protocol Clearance",
             color=discord.Color.green() if is_eligible else discord.Color.orange(),
             timestamp=datetime.now(timezone.utc)
@@ -247,33 +248,9 @@ class Nicknames(commands.Cog):
         self.bot.add_view(self.active_view)
 
     def create_panel_embed(self) -> discord.Embed:
-        embed = discord.Embed(
-            title="🏷️ Identity Studio // Nickname Terminal",
-            description=(
-                "Customize how your alias appears throughout the community.\n\n"
-                "**Clearance Protocol:**\n"
-                f"• Access to custom aliases requires **Level {REQUIRED_NICKNAME_LEVEL}+**.\n"
-                "• Earn XP and increase your rank by chatting, participating in voice channels, and server bumping.\n"
-                "• Inappropriate names violating server rules are subject to moderation."
-            ),
-            color=discord.Color.from_rgb(52, 152, 219)
-        )
-        if getattr(config, "COLOR_BANNER", None):
-            embed.set_image(url=config.COLOR_BANNER)
-        elif getattr(config, "TICKET_BANNER", None):
-            embed.set_image(url=config.TICKET_BANNER)
-
-        embed.add_field(
-            name="⚙️ Available Controls",
-            value=(
-                "• **🏷️ Change Nickname:** Submit your custom display name.\n"
-                "• **🔄 Reset to Default:** Revert display name back to your base account username.\n"
-                "• **⭐ Check Eligibility:** Verify your current operative clearance."
-            ),
-            inline=False
-        )
-        embed.set_footer(text="Select an option below to initiate request")
-        return embed
+        return panel_embed("nicknames", "EDITH // Identity Studio",
+            f"Customize your display name at **Level {REQUIRED_NICKNAME_LEVEL}+**.\n"
+            "Change your nickname, reset it, or check eligibility. Server rules still apply.")
 
     @commands.command(name="nickname_panel", aliases=["nickpanel", "nick_panel"])
     @commands.has_permissions(administrator=True)

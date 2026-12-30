@@ -9,7 +9,7 @@ from discord.ext import commands
 import config
 from core.command_panel import PANEL_TITLE
 from core.onboarding_ui import onboarding_view
-from core.role_hub import NEON
+from core.presentation import panel_embed
 from core.routing import configured_channel, dedicated_backup_guild, is_backup_channel
 
 # Exact normalized aliases: no fuzzy match to staff, audit or backup channels.
@@ -32,13 +32,13 @@ OLD_TITLES = {
     "tickets": ("Server Dispatch & Assistance Hub",),
     "birthdays": ("Register your birthday",),
     "confessions": ("Confessions Booth Plugin",),
-    "colors": ("EDITH · Color", "Color Studio Plugin", "Color Studio"),
+    "colors": ("EDITH · Color Studio", "EDITH · Color", "Color Studio Plugin", "Color Studio"),
     "nicknames": ("Identity Studio // Nickname Terminal",),
     "voice": ("Private Voice Lounge Terminal",),
     "roles": ("EDITH · Role Nexus",),
     "levels": ("EDITH · Level Milestones",),
     "bump": ("EDITH · DISBOARD Terminal",),
-    "commands": (PANEL_TITLE, "Active Command Roster", "Command Matrix", "Command Roster", "EDITH command directory"),
+    "commands": (PANEL_TITLE, "EDITH · Commands", "Active Command Roster", "Command Matrix", "Command Roster", "EDITH command directory"),
 }
 
 def normalized(name):
@@ -83,16 +83,14 @@ class ActivityView(discord.ui.View):
 def levels_embed():
     from core.progression import MILESTONE_ROLES, MAX_LEVEL
     from cogs.leveling import BOOSTER_XP_MULTIPLIER
-    embed = discord.Embed(title="EDITH · Level Milestones", color=0xE9BC59,
-        description="**Earn XP. Unlock ranks.**\nChat, join voice lounges, bump through DISBOARD and claim XP drops.")
+    embed = panel_embed("levels", "EDITH // Rank Milestones", "**Earn XP. Unlock ranks.**\nChat, join voice lounges, bump through DISBOARD and claim XP drops.")
     embed.add_field(name="Milestone rewards", value="\n".join(
         f"**LVL {level:02d}**  —  {role.split(' · ',1)[-1]}" for level, (role, _) in MILESTONE_ROLES.items()), inline=False)
     embed.set_footer(text=f"Max level {MAX_LEVEL} • Server boosters: {BOOSTER_XP_MULTIPLIER}× XP • /rank")
     return embed
 
 def bump_embed():
-    return discord.Embed(title="EDITH · DISBOARD Terminal", color=NEON,
-        description="**Promote the server with DISBOARD's /bump.**\nVerified bumps earn **200 base XP**. EDITH tracks your streak and reminds the assigned Bump Pings role when the next bump is due.") 
+    return panel_embed("bump", "EDITH // DISBOARD", "**Promote the server with DISBOARD's /bump.**\nVerified bumps earn **200 base XP**. EDITH tracks your streak and reminds the assigned Bump Pings role when the next bump is due.") 
 
 class PanelDispatch(commands.Cog):
     def __init__(self, bot):
@@ -200,11 +198,11 @@ class PanelDispatch(commands.Cog):
 
     async def upsert(self, guild, channel, key, embed, view):
         s = self.bot.guild_settings
-        titles = {t.casefold() for t in (*OLD_TITLES.get(key, ()), embed.title)}
+        titles = {normalized(t) for t in (*OLD_TITLES.get(key, ()), embed.title)}
         def matches(msg):
             return (msg.author.id == self.bot.user.id and msg.embeds
-                    and ((msg.embeds[0].title or "").casefold() in titles
-                         or (key == "commands" and any(t in (msg.embeds[0].title or "").casefold() for t in titles))))
+                    and (normalized(msg.embeds[0].title or "") in titles
+                         or (key == "commands" and any(t in normalized(msg.embeds[0].title or "") for t in titles))))
         stored = await s.get(guild.id, f"panel_message_{key}")
         if not stored and key == "roles" and channel.id == await s.get(guild.id, "rolehub_channel"):
             stored = await s.get(guild.id, "rolehub_message")

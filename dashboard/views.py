@@ -29,9 +29,9 @@ def page(title,body,session=None,sidebar=""):
         account=f'<div class="account"><span>{e(session.name)}</span><form method="post" action="/logout"><input type="hidden" name="csrf" value="{e(session.csrf)}"><button class="secondary small" type="submit">Sign out</button></form></div>'
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{e(title)} · EDITH Dashboard</title><link rel="stylesheet" href="/assets/dashboard.css"></head>
-<body><header class="topbar"><a class="brand" href="/servers">EDITH<span> / Dashboard</span></a>{account}</header>
-<div class="layout{' with-sidebar' if sidebar else ''}">{sidebar}<main>{body}</main></div>
+<meta name="theme-color" content="#070d18"><title>{e(title)} · EDITH Dashboard</title><link rel="stylesheet" href="/assets/dashboard.css"></head>
+<body><a href="#main" class="skip">Skip to content</a><header class="topbar"><a class="brand" href="/servers">EDITH<span> // Control Center</span></a>{account}</header>
+<div class="layout{' with-sidebar' if sidebar else ''}">{sidebar}<main id="main">{body}</main></div>
 <footer class="legal-footer"><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a></footer>
 </body></html>'''
 
@@ -49,9 +49,8 @@ def legal_page(kind):
 
 def login(error=""):
     notice=f'<p class="notice error">{e(error)}</p>' if error else ""
-    return page("Sign in",f'''<section class="login"><div class="login-card"><span class="overline">Project EDITH</span>
-<h1>Manage your server.</h1><p>Sign in with Discord to configure EDITH and review your server's activity. Only administrators of servers with EDITH installed can access their dashboard.</p>
-{notice}<a class="primary" href="/login">Continue with Discord</a></div></section>''')
+    return page("Sign in",f'''<section class="login"><div class="login-card"><img class="login-art" src="/assets/edith-banner.jpg" alt="EDITH 2.0"><div class="login-content"><h1>Server control center</h1><p>Configure EDITH, manage settings and review activity. Discord administrators only.</p>
+{notice}<a class="primary" href="/login">Continue with Discord</a></div></div></section>''')
 
 
 def chooser(session,guilds):
@@ -113,7 +112,7 @@ def overview(guild,settings,stats):
     metric="".join(f'<div class="panel metric"><span>{e(label)}</span><strong>{e(f"{value:,}" if isinstance(value,int) else value)}</strong></div>' for label,value in cards)
     status=[("AutoMod",settings.get("automod_mode","off")),("Raid alerts","Enabled" if settings.get("anti_raid") else "Disabled"),
         ("AI assistant","Enabled" if settings.get("ai_enabled") else "Disabled")]
-    statuses="".join(f'<div class="status-row"><span>{e(label)}</span><span class="status">{e(value)}</span></div>' for label,value in status)
+    statuses="".join(f'<div class="status-row"><span>{e(label)}</span><span class="status" data-state="{e(str(value).lower())}">{e(value)}</span></div>' for label,value in status)
     return f'''<div class="metrics">{metric}</div><div class="split"><section class="panel status-panel"><h2>Feature status</h2>{statuses}
     <a class="text-link" href="/servers/{guild.id}?tab=automod">Configure moderation →</a></section>
     <section class="panel status-panel"><h2>DISBOARD</h2><p class="muted">Next estimated bump</p><h3>{e(timestamp(stats["next_bump"]))}</h3>

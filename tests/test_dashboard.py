@@ -150,6 +150,16 @@ class DashboardWebTests(unittest.IsolatedAsyncioTestCase):
         self.oauth.admin_guilds.assert_not_awaited()
         self.assertEqual((await self.get("/servers",{})).status,303)
 
+    async def test_public_brand_asset_and_login(self):
+        r = await self.get("/", {})
+        self.assertEqual(r.status, 200)
+        self.assertIn('src="/assets/edith-banner.jpg"', await r.text())
+        r = await self.get("/assets/edith-banner.jpg", {})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.content_type, "image/jpeg")
+        self.assertTrue((await r.read()).startswith(b"\xff\xd8"))
+        self.oauth.admin_guilds.assert_not_awaited()
+
     async def test_contact_is_not_an_arbitrary_html_or_url(self):
         with patch.dict("os.environ", {"EDITH_CONTACT_EMAIL":'bad"><script>alert(1)</script>'}):
             body=await (await self.get("/privacy",{})).text()

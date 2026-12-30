@@ -38,8 +38,8 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         msg=SimpleNamespace(id=44,author=self.bot.user,embeds=[embed],edit=AsyncMock())
         unrelated=SimpleNamespace(id=77,author=SimpleNamespace(id=99),embeds=[embed])
         channel=SimpleNamespace(id=10,pins=lambda:items([unrelated]),history=lambda **kw:items([msg]),fetch_message=AsyncMock(return_value=msg),send=AsyncMock())
-        self.assertEqual(await self.cog.upsert(guild,channel,"tickets",embed,None),"refreshed")
-        self.assertEqual(await self.cog.upsert(guild,channel,"tickets",embed,None),"refreshed")
+        self.assertEqual(await self.cog.upsert(guild,channel,"tickets",discord.Embed(title="EDITH // Support Dispatch"),None),"refreshed")
+        self.assertEqual(await self.cog.upsert(guild,channel,"tickets",discord.Embed(title="EDITH // Support Dispatch"),None),"refreshed")
         self.assertEqual(msg.edit.await_count,2)
         channel.send.assert_not_awaited()
 

@@ -1,5 +1,6 @@
 import random
 from datetime import datetime, date, time, timezone
+from core.presentation import panel_embed, styled_embed
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -281,7 +282,7 @@ class CleanBirthdayView(discord.ui.View):
 
             enriched_list.sort(key=lambda x: x[0])
 
-            embed = discord.Embed(
+            embed = styled_embed(
                 title="📅 Server Birthday Directory",
                 description="List of all registered birthdays sorted by upcoming dates:\n",
                 color=discord.Color.blue()
@@ -385,7 +386,7 @@ class Birthdays(commands.Cog):
             return False, "Configure an announcement channel for this server first."
 
         random_wish = random.choice(RANDOM_BIRTHDAY_WISHES)
-        embed = discord.Embed(
+        embed = styled_embed(
             title="🎉 Happy Birthday!",
             description=f"Happy Birthday to **{user_name}** (<@{user_id}>)!",
             color=discord.Color.gold()
@@ -402,13 +403,8 @@ class Birthdays(commands.Cog):
             return False, f"Failed to send message: {e}"
 
     async def create_panel_embed(self, guild) -> discord.Embed:
-        embed = discord.Embed(
-            title="🎂 Register your birthday",
-            description="Select an option below to register your birthday or view the full list with countdowns.",
-            color=discord.Color.from_rgb(235, 69, 158)
-        )
-        if getattr(config, "BDAY_BANNER", None):
-            embed.set_image(url=config.BDAY_BANNER)
+        embed = panel_embed("birthdays", "EDITH // Birthday Registry",
+            "Register your day and month, or view upcoming celebrations and countdowns.")
 
         roster_lines = []
         try:
@@ -423,14 +419,14 @@ class Birthdays(commands.Cog):
 
                     for days, uid, name, d, m in enriched[:5]:
                         badge = "🎉 Today!" if days == 0 else f"in {days} days"
-                        roster_lines.append(f"• **{name or 'Member'}** (<@{uid}>) — `{d:02d}/{m:02d}` ({badge})")
+                        roster_lines.append(f"• **{discord.utils.escape_markdown((name or 'Member')[:60])}** (<@{uid}>) — `{d:02d}/{m:02d}` ({badge})")
         except Exception:
             pass
 
         if roster_lines:
             embed.add_field(name="Upcoming Birthdays", value="\n".join(roster_lines), inline=False)
 
-        embed.set_footer(text="Click 'Check Birthday' to see all member countdowns")
+        embed.set_footer(text="EDITH 2.0 • Birthday Registry")
         return embed
 
     @tasks.loop(time=time(hour=0, minute=0, tzinfo=timezone.utc))

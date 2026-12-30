@@ -1,18 +1,17 @@
 """Compact persistent self-role hub; all assignments are local, opt-in and permissionless."""
 import discord
 import config
+from core.presentation import panel_embed, make_embed
 from discord.ext import commands
 from core.role_hub import NEON, GROUPS, catalog, safe_public_role, role_locks
 from core.routing import dedicated_backup_guild, is_backup_channel
 
-TITLE="EDITH · Role Nexus"
+TITLE="EDITH // Role Nexus"
 
 def nexus_embed(title=TITLE,description=None):
     if title == TITLE:
-        embed = discord.Embed(title=title,description="**Customize your community identity.**\nPick a color, interests, pronouns or opt-in alerts. Staff-managed bump access is separate.",color=NEON)
-        embed.set_image(url=config.COLOR_BANNER)
-        return embed
-    return discord.Embed(title=title,description=description,color=NEON)
+        return panel_embed("roles", title, "**Customize your community identity.**\nPick colors, interests, pronouns or alerts. Bump access is staff-managed.")
+    return make_embed(title, description, section="Role Nexus")
 
 def allowed_channel(guild,channel):
     return bool(guild and channel and not dedicated_backup_guild(guild.id)
