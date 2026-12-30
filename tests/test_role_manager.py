@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from unittest import TestCase, IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 import discord
-from cogs.role_manager import RoleManager, cleanup_eligible, role_specs, fingerprint, collect_ids, raw_overwrite_ids, channel_overwrite_refs, raw_role_overwrites, VIEW_CHANNEL
+from cogs.role_manager import RoleManager, cleanup_eligible, role_specs, fingerprint, collect_ids, raw_overwrite_ids, channel_overwrite_refs, raw_role_overwrites, VIEW_CHANNEL, rank_role_positions, staff_ceiling
 import config
 
 def fake_guild():
@@ -122,6 +122,50 @@ class RoleWorkflow(IsolatedAsyncioTestCase):
         other.delete.assert_not_awaited()
         self.assertEqual(settings[g.id,"edith_role_ids"],[501,502])
         self.assertFalse(settings[g.id,"level_roles_v3_complete"])
+
+    async def test_align_rank_roles_only_milestone_slots_and_backfill_earned(self):
+        from core.progression import MILESTONE_ROLES
+        manager,settings=self.make_manager();g=fake_guild()
+        ranks=[fake_role(g,name,1000+lvl) for lvl,(name,_) in MILESTONE_ROLES.items()]
+        for role,pos in zip(ranks,range(11,0,-1)):role.position=pos
+        staff=fake_role(g,"Moderator",90);staff.position=15
+        botrole=fake_role(g,"EDITH",91);botrole.position=20
+        memberrole=fake_role(g,"Member",99);memberrole.position=12
+        g.me.top_role=botrole
+        roles=[*ranks,staff,botrole,memberrole]
+        g.fetch_roles=AsyncMock(return_value=roles)
+        g.fetch_automod_rules=AsyncMock(return_value=[])
+        async def reorder(positions,**kwargs):
+            self.assertEqual(set(positions),set(ranks))
+            self.assertEqual(list(positions.values()),list(range(1,12)))
+            for role,pos in positions.items():role.position=pos
+            return roles
+        g.edit_role_positions=AsyncMock(side_effect=reorder)
+        member=SimpleNamespace(bot=False,roles=[],add_roles=AsyncMock())
+        g.get_member.return_value=member
+        cursor=SimpleNamespace(fetchall=AsyncMock(return_value=[(77,20)]))
+        context=MagicMock()
+        context.__aenter__=AsyncMock(return_value=cursor);context.__aexit__=AsyncMock(return_value=False)
+        manager.bot.db=SimpleNamespace(execute=MagicMock(return_value=context))
+        with patch.object(config,"LEGACY_GUILD_ID",g.id),patch("cogs.role_manager.safe_milestone_role",new=AsyncMock(return_value=True)),patch("cogs.role_manager.private_security_log",new=AsyncMock()):
+            await manager.align_rank_roles(g)
+            member.roles=ranks[:3]
+            await manager.align_rank_roles(g)
+        g.edit_role_positions.assert_awaited_once()
+        self.assertEqual(staff.position,15)
+        self.assertEqual(member.add_roles.await_args.args,tuple(ranks[:3]))
+
+    async def test_align_rank_roles_refuses_staff_crossing(self):
+        from core.progression import MILESTONE_ROLES
+        manager,_=self.make_manager();g=fake_guild()
+        ranks=[fake_role(g,n,1000+lvl) for lvl,(n,_) in MILESTONE_ROLES.items()]
+        for r,pos in zip(ranks,range(1,12)):r.position=pos
+        staff=fake_role(g,"Moderator",2);staff.position=7
+        botrole=fake_role(g,"EDITH",3);botrole.position=20;g.me.top_role=botrole
+        g.fetch_roles=AsyncMock(return_value=[*ranks,staff,botrole]);g.edit_role_positions=AsyncMock()
+        with patch.object(config,"LEGACY_GUILD_ID",g.id):
+            await manager.align_rank_roles(g)
+        g.edit_role_positions.assert_not_awaited()
 
     async def test_bronze_transfer_verifies_new_overwrite_before_deletion(self):
         manager,settings=self.make_manager(); g=fake_guild()

@@ -94,6 +94,32 @@ async def channel_overwrite_refs(guild):
         return raw_overwrite_ids(await guild._state.http.get_all_guild_channels(guild.id))
     return {target.id for channel in channels for target in channel.overwrites}
 
+def role_order_key(role):
+    """Discord role hierarchy: position first, older ID higher on tied positions."""
+    return (role.position,-role.id)
+
+def rank_role_positions(roles):
+    """Permute only existing milestone slots, preserving other roles' relative ordering."""
+    ranked=[]
+    for level,(name,_) in sorted(MILESTONE_ROLES.items()):
+        matches=[r for r in roles if r.name==name]
+        if len(matches)!=1:
+            raise ValueError(f"Missing or ambiguous milestone: {name}")
+        ranked.append(matches[0])
+    slots=sorted(r.position for r in ranked)
+    if len(set(slots))!=len(ranked) or not slots or slots[0]<=0:
+        raise ValueError("Milestone positions are ambiguous.")
+    return ranked,slots
+
+def staff_ceiling(roles,guild,staff):
+    protected={str(key) for key in (staff or {})}
+    staff_names={n.casefold() for n in (*STAFF_TIERS,config.DIRECTOR_ROLE_NAME)}
+    boundaries=[r.position for r in roles if r.id==guild.me.top_role.id
+                or (not r.is_default() and (str(r.id) in protected or r.name.casefold() in staff_names
+                    or (not r.managed and any(getattr(r.permissions,p,False)
+                        for p in ("administrator","manage_roles","manage_guild","manage_messages","moderate_members","kick_members","ban_members")))))]
+    return min(boundaries) if boundaries else 0
+
 class RoleManager(commands.Cog):
     def __init__(self,bot):
         self.bot=bot
@@ -183,8 +209,77 @@ class RoleManager(commands.Cog):
                     await self.retire_legacy_levels(guild)
                 except Exception as exc:
                     print(f"[LEVEL MIGRATION {guild.id}] stopped safely: {type(exc).__name__}")
+                try:
+                    await self.align_rank_roles(guild)
+                except Exception as exc:
+                    print(f"[RANK ALIGN {guild.id}] stopped safely: {type(exc).__name__} ({exc})")
             return result
         return "Disabled"
+
+    async def align_rank_roles(self,guild):
+        """Order earned rank roles in Chill-Verse without moving staff or changing channel grants."""
+        if not config.LEGACY_GUILD_ID or guild.id!=config.LEGACY_GUILD_ID or dedicated_backup_guild(guild.id):
+            return
+        if not guild.me or not guild.me.guild_permissions.manage_roles:
+            print(f"[RANK ALIGN {guild.id}] skipped: Manage Roles is required")
+            return
+        async with self.locks[guild.id]:
+            roles=await guild.fetch_roles()
+            ranked,slots=rank_role_positions(roles)
+            staff=await self.bot.guild_settings.get(guild.id,"staff_roles",{})
+            ceiling=staff_ceiling(roles,guild,staff)
+            if not ceiling or max(slots)>=ceiling:
+                print(f"[RANK ALIGN {guild.id}] skipped: rank slots must be below all staff and EDITH")
+                return
+            exemptions={rid for rule in await guild.fetch_automod_rules() for rid in rule.exempt_role_ids}
+            for role in ranked:
+                if role.id in exemptions or not await safe_milestone_role(self.bot,guild,role):
+                    print(f"[RANK ALIGN {guild.id}] skipped: {role.name} is protected or unsafe")
+                    return
+            rank_ids={r.id for r in ranked}
+            before_other=[r.id for r in sorted(roles,key=role_order_key) if r.id not in rank_ids]
+            wanted=[r.id for r in ranked]
+            current=[r.id for r in sorted(ranked,key=role_order_key)]
+            if current!=wanted:
+                # Existing rank slots only: no staff, integrations, Member, or custom role
+                # receives a position edit. All permissions and memberships stay intact.
+                updated=await guild.edit_role_positions({role:slot for role,slot in zip(ranked,slots)},
+                    reason="Owner-requested EDITH milestone hierarchy: Ascendant to Cadet")
+                ranked_after,after_slots=rank_role_positions(updated)
+                other_after=[r.id for r in sorted(updated,key=role_order_key) if r.id not in rank_ids]
+                if ([r.id for r in sorted(ranked_after,key=role_order_key)]!=wanted
+                    or other_after!=before_other or max(after_slots)>=staff_ceiling(updated,guild,staff)):
+                    print(f"[RANK ALIGN {guild.id}] Discord returned an unexpected hierarchy; review needed")
+                    return
+                ranked=ranked_after
+                action="reordered"
+            else:
+                action="already aligned"
+            # Restore earned milestone roles from SQLite, including eligible members who
+            # missed a prior award. Do not assign an unearned role or remove existing roles.
+            async with self.bot.db.execute("SELECT user_id,level FROM levels WHERE guild_id=? AND level>=5",(guild.id,)) as cur:
+                earned=await cur.fetchall()
+            members_updated=0; failures=0
+            thresholds=sorted(MILESTONE_ROLES)
+            for user_id,level in earned:
+                try:
+                    member=guild.get_member(user_id) or await guild.fetch_member(user_id)
+                    if member.bot:
+                        continue
+                    missing=[r for threshold,r in zip(thresholds,ranked) if level>=threshold and r not in member.roles]
+                    if missing:
+                        await member.add_roles(*missing,reason="Restore earned EDITH milestones from saved level")
+                        members_updated+=1
+                except discord.NotFound:
+                    continue
+                except discord.HTTPException:
+                    failures+=1
+            self.mark_dirty()
+            print(f"[RANK ALIGN {guild.id}] {action}; verified {len(ranked)} milestones highest to lowest: "
+                  f"{', '.join(r.name for r in reversed(ranked))}; members updated {members_updated}; failures {failures}")
+            if current!=wanted or members_updated:
+                await private_security_log(self.bot,guild,"Milestone hierarchy aligned",
+                    f"Rank roles: {len(ranked)}; members restored: {members_updated}; failed member updates: {failures}")
 
     @commands.hybrid_command(name="rolesetup",description="Owner: enable safe automatic role setup or run it now.")
     @commands.guild_only()
