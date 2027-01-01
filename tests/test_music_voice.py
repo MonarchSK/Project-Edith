@@ -32,14 +32,28 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(lookup.await_count, 5)
             lookup.assert_any_await("scsearch1:Test Track", cog.bot.loop)
 
-    def test_fresh_manifest_is_not_re_resolved_but_stale_stream_is(self):
+    def test_manifest_and_stale_streams_are_refreshed(self):
         song = Song({"url": "https://example.invalid/manifest"}, object())
+        self.assertTrue(stream_needs_refresh(song))
+        song.stream_url = "https://example.invalid/audio"
         self.assertFalse(stream_needs_refresh(song))
         song.extracted_at -= 601
         self.assertTrue(stream_needs_refresh(song))
         song.extracted_at = time.time()
         song.stream_url = ""
         self.assertTrue(stream_needs_refresh(song))
+
+    def test_meter_checks_every_frame_until_non_silent(self):
+        source = MagicMock()
+        silence = b"\x00" * 3840
+        audible = struct.pack("<1920h", *([10] * 1920))
+        source.read.side_effect = [silence] * 101 + [audible]
+        meter = MeteredPCM(source)
+        for _ in range(101):
+            meter.read()
+        self.assertEqual(meter.peak, 0)
+        meter.read()
+        self.assertEqual(meter.peak, 10)
 
     def test_extract_single_result_and_never_downloads(self):
         with patch("cogs.music.yt_dlp.YoutubeDL") as factory:

@@ -145,7 +145,7 @@ class MeteredPCM(discord.AudioSource):
         if data:
             self.frames += 1
             # Meter the first few seconds and thereafter one frame per second.
-            if self.frames <= 100 or self.frames % 50 == 0:
+            if self.peak == 0 or self.frames <= 100 or self.frames % 50 == 0:
                 self.peak = max(self.peak, max((abs(v[0]) for v in struct.iter_unpack("<h", data)), default=0))
         return data
 
@@ -219,7 +219,9 @@ async def lookup_track(query, loop=None):
 
 
 def stream_needs_refresh(song):
-    return not song.stream_url or time.time() - song.extracted_at > STREAM_MAX_AGE
+    # Manifest streams need a fresh resolution at playback time, even
+    # if the search just completed. Keep the known-working voice path.
+    return not song.stream_url or "manifest" in song.stream_url or time.time() - song.extracted_at > STREAM_MAX_AGE
 
 
 class Song:
@@ -397,12 +399,13 @@ class GuildMusicState:
             stream_url = self.current_song.stream_url
             if stream_needs_refresh(self.current_song):
                 try:
+                    print(f"[MUSIC STREAM {self.guild.id}] refreshing stream")
                     refreshed = await lookup_track(self.current_song.webpage_url, self.bot.loop)
                     stream_url = refreshed.get('url', stream_url)
                     self.current_song.stream_url = stream_url
                     self.current_song.extracted_at = time.time()
                 except Exception as e:
-                    print(f"[STREAM REFRESH ERROR] {e}")
+                    print(f"[STREAM REFRESH ERROR] {type(e).__name__}")
 
             try:
                 raw_source = discord.FFmpegPCMAudio(
@@ -455,6 +458,9 @@ class GuildMusicState:
             if source.frames == 0 or result.get("error"):
                 if self.text_channel:
                     await self.text_channel.send("Audio stopped before successful decoding or hit a voice error. Use /testaudio.")
+            elif source.peak == 0:
+                if self.text_channel:
+                    await self.text_channel.send("This source returned silent audio. Try another audio source you have permission to play. Use /testaudio to check voice.")
             elif self.current_song:
                 self.history.append(self.current_song)
 
