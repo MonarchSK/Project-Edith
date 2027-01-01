@@ -296,3 +296,59 @@ class GroqProviderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(fixture.cog.usage.usage(1,31),(0,1))
         finally:
             fixture.doCleanups()
+
+class CloudflareProviderTests(unittest.IsolatedAsyncioTestCase):
+    def config(self):
+        from core.ai_service import CF_MODEL
+        return AIConfig(provider="cloudflare",enabled=True,api_key="test-cf",
+                        account_id="a"*32,free_plan_confirmed=True,model=CF_MODEL)
+
+    async def test_guard_before_and_after_generation(self):
+        from core.ai_service import CF_GUARD,CF_MODEL
+        service=AIService(self.config())
+        safe={"success":True,"result":{"response":"safe"}}
+        service._post=AsyncMock(side_effect=[safe,groq_response("Hello"),safe])
+        self.assertEqual(await service.answer("Hello?",[]),"Hello")
+        calls=service._post.await_args_list
+        self.assertEqual([c.args[1] for c in calls],["/run/"+CF_GUARD,"/v1/chat/completions","/run/"+CF_GUARD])
+        self.assertEqual(calls[1].args[2]["model"],CF_MODEL)
+        self.assertNotIn("tools",calls[1].args[2])
+        self.assertNotIn("test-cf",str(calls))
+
+    async def test_invalid_or_unsafe_guard_blocks(self):
+        service=AIService(self.config())
+        for result in ({},{"success":False,"result":{"response":"safe"}},
+                       {"success":True,"result":{"response":"safe maybe"}},
+                       {"success":True,"result":{"response":"unsafe\nS1"}}):
+            service._post=AsyncMock(return_value=result)
+            with self.assertRaises((AIContentBlocked,AIProviderError)):
+                await service.answer("Hello?",[])
+            service._post.assert_awaited_once()
+        service._post=AsyncMock(side_effect=[{"success":True,"result":{"response":"safe"}},
+            groq_response("unsafe"),{"success":True,"result":{"response":"unsafe\nS1"}}])
+        with self.assertRaises(AIContentBlocked):
+            await service.answer("Hello?",[])
+
+    async def test_requires_free_plan_attestation_and_valid_account(self):
+        env={"EDITH_AI_ENABLED":"1","EDITH_AI_PROVIDER":"cloudflare",
+             "CLOUDFLARE_ACCOUNT_ID":"a"*32,"CLOUDFLARE_API_TOKEN":"test-cf"}
+        with patch.dict("os.environ",env,clear=True):
+            self.assertFalse(AIConfig.from_env().ready)
+        with patch.dict("os.environ",dict(env,CLOUDFLARE_FREE_PLAN_CONFIRMED="1"),clear=True):
+            self.assertTrue(AIConfig.from_env().ready)
+            self.assertEqual(AIConfig.from_env().max_concurrent,1)
+        for overrides in ({"CLOUDFLARE_ACCOUNT_ID":"../redirect"},
+                          {"CLOUDFLARE_MODEL":"paid-model"},{"CLOUDFLARE_API_TOKEN":""}):
+            with patch.dict("os.environ",{**env,"CLOUDFLARE_FREE_PLAN_CONFIRMED":"1",**overrides},clear=True):
+                self.assertFalse(AIConfig.from_env().ready)
+
+    async def test_fixed_endpoint_and_no_redirect(self):
+        from core.ai_service import CF_ROOT
+        service=AIService(self.config())
+        response=SimpleNamespace(status=200,json=AsyncMock(return_value={"ok":True}))
+        cm=MagicMock();cm.__aenter__=AsyncMock(return_value=response);cm.__aexit__=AsyncMock()
+        session=SimpleNamespace(post=MagicMock(return_value=cm))
+        await service._post(session,"/v1/chat/completions",{},10)
+        self.assertEqual(session.post.call_args.args[0],CF_ROOT+"/"+"a"*32+"/ai/v1/chat/completions")
+        self.assertFalse(session.post.call_args.kwargs["allow_redirects"])
+        self.assertEqual(session.post.call_args.kwargs["headers"]["Authorization"],"Bearer test-cf")

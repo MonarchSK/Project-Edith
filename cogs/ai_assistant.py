@@ -84,7 +84,7 @@ class AIAssistant(commands.Cog):
             return await send("Your previous AI request is still running.")
         if len(self.active)>=self.config.max_concurrent:
             return await send("EDITH is busy. Try again shortly.")
-        if self.config.provider=="groq" and time.monotonic()<getattr(self,"groq_next",0):
+        if self.config.provider in ("groq","cloudflare") and time.monotonic()<getattr(self,"groq_next",0):
             return await send("Free AI is cooling down. Try again in a minute.")
         token=object()
         self.active[active_key]=token
@@ -128,7 +128,7 @@ class AIAssistant(commands.Cog):
             print(f"[AI] Request failed: {type(exc).__name__}")
             await send("EDITH AI could not complete this request.")
         finally:
-            if submitted and self.config.provider=="groq":
+            if submitted and self.config.provider in ("groq","cloudflare"):
                 self.groq_next=time.monotonic()+65
             if self.active.get(active_key) is token:
                 self.active.pop(active_key,None)
@@ -191,7 +191,7 @@ class AIAssistant(commands.Cog):
     @commands.guild_only()
     async def aiprivacy(self,ctx):
         await ctx.send(f"EDITH sends only your explicit question and your recent scoped AI conversation (if memory is on) to {self.config.provider_name}. "
-            "Input and output are safety-checked. No server records or unrelated messages are sent. "
+            "Input and output are safety-checked. No server records or unrelated messages are sent. Use only for safe, lawful community conversation. "
             "Temporary conversation context is kept in RAM and expires after 15 minutes of inactivity; /aiclear resets it. "
             f"Request counts are stored in SQLite for quotas, not transcripts. {self.config.provider_name}'s data policy applies. "
             "Slash replies are private; prefix and mention conversations are public in Discord and existing server logs may apply. "
