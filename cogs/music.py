@@ -380,6 +380,91 @@ class MusicPlayerControllerView(discord.ui.View):
         await interaction.response.send_message("⏹️ Playback stopped and disconnected.", ephemeral=True)
 
 
+def music_control_embed():
+    return styled_embed(title="EDITH // MUSIC CONTROL",
+        description="Join voice, then choose an action. Use **Play** to queue authorized audio or **Find music** to discover official releases.",
+        section="Music")
+
+
+def directory_payload(query):
+    links = music_directory_links(query)
+    view = discord.ui.View(timeout=180)
+    for index, (label, url) in enumerate(links.items()):
+        view.add_item(discord.ui.Button(label=label, url=url, row=index // 4))
+    embed = styled_embed(title="EDITH // Music Directory",
+        description=f"**{discord.utils.escape_markdown(' '.join(query.split()))}**\n"
+                    "Choose a service to find the original release. Opens official search; does not queue audio.",
+        section="Music")
+    return dict(embed=embed, view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+class MusicPanelContext:
+    """Context adapter for the existing diagnostic flow on button interactions."""
+    def __init__(self, interaction):
+        self.interaction = interaction
+        self.guild, self.author, self.channel = interaction.guild, interaction.user, interaction.channel
+
+    async def defer(self, *, ephemeral=True):
+        if not self.interaction.response.is_done():
+            await self.interaction.response.defer(ephemeral=ephemeral, thinking=True)
+
+    async def send(self, content, **kwargs):
+        kwargs.pop("delete_after", None)
+        kwargs["ephemeral"] = True
+        if self.interaction.response.is_done():
+            return await self.interaction.followup.send(content, **kwargs)
+        return await self.interaction.response.send_message(content, **kwargs)
+
+
+class MusicSearchModal(discord.ui.Modal):
+    def __init__(self, cog, directory=False):
+        super().__init__(title="Find music" if directory else "Play authorized audio", timeout=180)
+        self.cog, self.directory = cog, directory
+        self.query = discord.ui.TextInput(label="Track title and artist" if directory else "Authorized audio title or URL",
+            placeholder="Title — artist" if directory else "Audio you have permission to play",
+            max_length=200)
+        self.add_item(self.query)
+
+    async def on_submit(self, interaction):
+        if not await self.cog.panel_allowed(interaction, voice=not self.directory):
+            return
+        if self.directory:
+            try:
+                payload = directory_payload(str(self.query.value))
+            except ValueError as exc:
+                return await interaction.response.send_message(str(exc), ephemeral=True)
+            return await interaction.response.send_message(**payload)
+        if str(self.query.value).strip().casefold() == "testaudio":
+            return await self.cog.run_audio_test(MusicPanelContext(interaction))
+        await self.cog.slash_play.callback(self.cog, interaction, str(self.query.value))
+
+
+class MusicControlView(discord.ui.View):
+    """Persistent entry point; unlike the temporary player, never deletes itself."""
+    def __init__(self, cog):
+        super().__init__(timeout=None)
+        self.cog = cog
+        controls = [
+            ("play", "Play", "▶️", discord.ButtonStyle.primary, 0),
+            ("find", "Find music", "🔎", discord.ButtonStyle.primary, 0),
+            ("queue", "Queue", "📋", discord.ButtonStyle.secondary, 0),
+            ("join", "Join", "🔊", discord.ButtonStyle.secondary, 0),
+            ("previous", "Previous", "⏮️", discord.ButtonStyle.secondary, 1),
+            ("pause", "Pause/Resume", "⏯️", discord.ButtonStyle.primary, 1),
+            ("skip", "Skip", "⏭️", discord.ButtonStyle.secondary, 1),
+            ("shuffle", "Shuffle", "🔀", discord.ButtonStyle.secondary, 1),
+            ("stop", "Stop", "⏹️", discord.ButtonStyle.danger, 2),
+            ("test", "Test audio", "🎚️", discord.ButtonStyle.secondary, 2),
+        ]
+        for action, label, emoji, style, row in controls:
+            button = discord.ui.Button(label=label, emoji=emoji, style=style,
+                custom_id=f"edith:music:control:{action}:v1", row=row)
+            async def callback(interaction, action=action):
+                await self.cog.panel_action(interaction, action)
+            button.callback = callback
+            self.add_item(button)
+
+
 class GuildMusicState:
     def __init__(self, bot, guild: discord.Guild):
         self.bot = bot
@@ -540,28 +625,78 @@ class Music(commands.Cog):
         self.search_cache = collections.OrderedDict()
         self.music_channel_locks = collections.defaultdict(asyncio.Lock)
         self.persistent_view = MusicPlayerControllerView()
+        self.control_view = MusicControlView(self)
 
     async def cog_load(self):
         self.bot.add_view(self.persistent_view)
+        self.bot.add_view(self.control_view)
 
     @commands.hybrid_command(name="musicsearch", description="Find official recordings across music directories.")
     @app_commands.describe(query="Track title and artist")
     async def music_search(self, ctx: commands.Context, *, query: str):
         """Open official service search results; does not start playback."""
         try:
-            links = music_directory_links(query)
+            payload = directory_payload(query)
         except ValueError as exc:
             return await ctx.send(str(exc), ephemeral=True)
-        view = discord.ui.View(timeout=180)
-        for index, (label, url) in enumerate(links.items()):
-            view.add_item(discord.ui.Button(label=label, url=url, row=index // 4))
-        embed = styled_embed(
-            title="EDITH // Music Directory",
-            description=f"**{discord.utils.escape_markdown(' '.join(query.split()))}**\n"
-                        "Choose a service to find the original release. Opens official search; does not queue audio.",
-            section="Music",
-        )
-        await ctx.send(embed=embed, view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await ctx.send(**payload)
+
+    async def panel_allowed(self, interaction, *, voice=False):
+        guild, member = interaction.guild, interaction.user
+        channel = interaction.channel
+        if (not guild or not isinstance(member, discord.Member) or member.bot or member.pending
+                or member.guild.id != guild.id or dedicated_backup_guild(guild.id)
+                or is_backup_channel(channel) or not channel or not channel.permissions_for(member).view_channel):
+            await interaction.response.send_message("Music controls are unavailable here.", ephemeral=True)
+            return False
+        if voice:
+            member_channel = member.voice.channel if member.voice else None
+            vc = guild.voice_client
+            if (not member_channel or (isinstance(channel, discord.VoiceChannel) and member_channel != channel)
+                    or (vc and vc.is_connected() and vc.channel != member_channel)):
+                await interaction.response.send_message("Join EDITH's music voice channel first.", ephemeral=True)
+                return False
+        return True
+
+    async def panel_action(self, interaction, action):
+        if not await self.panel_allowed(interaction, voice=action != "find"):
+            return
+        if action in ("play", "find"):
+            return await interaction.response.send_modal(MusicSearchModal(self, directory=action == "find"))
+        if action == "test":
+            return await self.run_audio_test(MusicPanelContext(interaction))
+        if action == "join":
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            vc = await self.ensure_voice_connection(interaction)
+            if vc:
+                state = self.get_music_state(interaction.guild)
+                state.voice_client = vc
+                state.text_channel = interaction.channel
+                await interaction.followup.send("Connected. Choose Play to add audio.", ephemeral=True)
+            return
+        state = self.states.get(interaction.guild.id)
+        vc = interaction.guild.voice_client
+        if action == "queue":
+            if not state or (not state.queue and not (vc and (vc.is_playing() or vc.is_paused()))):
+                return await interaction.response.send_message("Queue is empty.", ephemeral=True)
+            lines = []
+            if state.current_song and vc and (vc.is_playing() or vc.is_paused()):
+                lines.append("**Now:** " + discord.utils.escape_markdown(state.current_song.title[:100]))
+            lines.extend(f"`{i}.` {discord.utils.escape_markdown(song.title[:100])}"
+                         for i, song in enumerate(list(state.queue)[:10], 1))
+            if len(state.queue) > 10:
+                lines.append(f"+ {len(state.queue)-10} more")
+            return await interaction.response.send_message(embed=styled_embed(
+                title="EDITH // Queue", description="\n".join(lines), section="Music"),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if not state or not vc or not vc.is_connected() or state.voice_client is not vc:
+            return await interaction.response.send_message("No active player. Choose Play first.", ephemeral=True)
+        # Reuse the established playback controls after checking the member's voice channel.
+        controller = MusicPlayerControllerView(state)
+        callbacks = {"previous": controller.btn_prev, "pause": controller.btn_pause_resume,
+                     "skip": controller.btn_skip, "shuffle": controller.btn_shuffle, "stop": controller.btn_stop}
+        if action in callbacks:
+            await callbacks[action].callback(interaction)
 
     async def resolve_song(self, guild_id, query, requester):
         """Short, bounded, guild-isolated cache of named searches only."""

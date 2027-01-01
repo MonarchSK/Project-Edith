@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import config
-from cogs.panel_dispatch import PanelDispatch, find_channel, levels_embed, normalized
+from cogs.panel_dispatch import PanelDispatch, find_channel, levels_embed, normalized, permitted
 
 class Settings:
     def __init__(self): self.data = {}
@@ -97,6 +97,27 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         embed,result_view=await self.cog.content(guild,"competitions")
         self.assertEqual(embed.title,HUB_TITLE)
         self.assertIs(result_view,view)
+
+    async def test_music_targets_existing_regular_voice_only_and_keeps_other_panels_text_only(self):
+        from cogs.music import Music
+        guild = SimpleNamespace(id=123, me=object(), text_channels=[])
+        voice = MagicMock(spec=discord.VoiceChannel)
+        voice.id=12; voice.name="🎵・Edith Music"; voice.guild=guild
+        voice.permissions_for.return_value=discord.Permissions(view_channel=True,send_messages=True,embed_links=True,read_message_history=True)
+        beta = SimpleNamespace(id=13,name="🎵・Edith Music (Beta)")
+        guild.voice_channels=[voice]
+        guild.stage_channels=[beta]
+        guild.get_channel=lambda cid:voice if cid==12 else None
+        self.assertIs(await self.cog.target(guild,"music"),voice)
+        self.assertTrue(permitted(voice,guild,music=True))
+        self.assertFalse(permitted(voice,guild))
+        music=Music(MagicMock())
+        self.bot.get_cog=lambda name:music if name=="Music" else None
+        embed,view=await self.cog.content(guild,"music")
+        self.assertEqual(embed.title,"EDITH // MUSIC CONTROL")
+        self.assertIs(view,music.control_view)
+        guild.voice_channels.append(SimpleNamespace(id=14,name="Edith Music"))
+        self.assertIsNone(await self.cog.target(guild,"music"))
 
     async def test_levels_match_current_implementation(self):
         from cogs.leveling import MILESTONE_ROLES

@@ -2,6 +2,7 @@
 import asyncio
 from collections import defaultdict
 import re
+from typing import Union
 
 import discord
 from discord.ext import commands
@@ -27,6 +28,7 @@ TARGETS = {
     "bump": ("bump", "server-bump", "bumping"),
     "giveaways": ("giveaways", "giveaway"),
     "competitions": ("competitions", "competition", "contests", "contest"),
+    "music": ("edith-music", "music-commands"),
     "commands": ("bot-commands", "commands", "bot-cmd", "cmds", "bot-directives"),
 }
 FALLBACK = ("roles", "levels")
@@ -52,8 +54,9 @@ def find_channel(guild, aliases):
              and normalized(c.name) in aliases]
     return found[0] if len(found) == 1 else None
 
-def permitted(channel, guild):
-    if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild.id or is_backup_channel(channel):
+def permitted(channel, guild, *, music=False):
+    expected = (discord.TextChannel, discord.VoiceChannel) if music else discord.TextChannel
+    if not isinstance(channel, expected) or channel.guild.id != guild.id or is_backup_channel(channel):
         return False
     perms = channel.permissions_for(guild.me)
     return perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history
@@ -180,6 +183,13 @@ class PanelDispatch(commands.Cog):
             stored = await s.get(guild.id, "rolehub_channel")
             if stored:
                 return guild.get_channel(stored)
+        if key == "music":
+            # Prefer the exact existing EDITH Music regular voice channel.
+            # Never route to its old Stage/Beta channel or another bot's music room.
+            voice = [c for c in getattr(guild, "voice_channels", ())
+                     if normalized(c.name) == "edith-music" and not is_backup_channel(c)]
+            if voice:
+                return voice[0] if len(voice) == 1 else None
         channel = find_channel(guild, TARGETS[key])
         if not channel and key in FALLBACK:
             channel = await configured_channel(self.bot, guild, "commands") or find_channel(guild, TARGETS["commands"])
@@ -232,6 +242,11 @@ class PanelDispatch(commands.Cog):
             cog = self.bot.get_cog("Giveaways")
             if cog:
                 return giveaway_panel_embed(), cog.create_view
+        if key == "music":
+            from cogs.music import music_control_embed
+            cog = self.bot.get_cog("Music")
+            if cog:
+                return music_control_embed(), cog.control_view
         if key == "commands":
             from core.command_panel import panel_home, CommandPanel
             return await panel_home(self.bot, guild), CommandPanel(self.bot)
@@ -392,7 +407,7 @@ class PanelDispatch(commands.Cog):
                     channel = await self.target(guild, key)
                     if channel is None:
                         result = "skipped (no configured or uniquely named target)"
-                    elif not permitted(channel, guild):
+                    elif not permitted(channel, guild, music=key == "music"):
                         result = "skipped (unsafe target or missing bot channel permissions)"
                     else:
                         content = await self.content(guild, key)
@@ -426,12 +441,12 @@ class PanelDispatch(commands.Cog):
         await ctx.send("\n".join(results) or "Automatic dispatch is disabled.", ephemeral=True,
                        allowed_mentions=discord.AllowedMentions.none())
 
-    @commands.hybrid_command(name="panelchannel", description="Administrator: select the existing text channel for an automatic panel.")
+    @commands.hybrid_command(name="panelchannel", description="Administrator: select an existing channel for an automatic panel.")
     @commands.guild_only()
     @commands.has_guild_permissions(administrator=True)
-    async def panelchannel(self, ctx, panel: str, channel: discord.TextChannel):
-        if panel not in TARGETS or dedicated_backup_guild(ctx.guild.id) or is_backup_channel(ctx.channel) or not permitted(channel, ctx.guild):
-            return await ctx.send("Choose a valid panel and accessible text channel: " + ", ".join(TARGETS), ephemeral=True)
+    async def panelchannel(self, ctx, panel: str, channel: Union[discord.TextChannel, discord.VoiceChannel]):
+        if panel not in TARGETS or dedicated_backup_guild(ctx.guild.id) or is_backup_channel(ctx.channel) or not permitted(channel, ctx.guild, music=panel == "music"):
+            return await ctx.send("Choose a valid panel and accessible channel (voice is supported for music only): " + ", ".join(TARGETS), ephemeral=True)
         updates = {f"panel_target_{panel}": channel.id}
         if panel in ROUTES:
             updates[ROUTES[panel]] = channel.id

@@ -6,12 +6,60 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, AsyncMock, patch
 import discord
-from cogs.music import DiagnosticTone, MeteredPCM, voice_blocker, wait_voice_encryption, Music, Song, stream_needs_refresh, extract_track, lookup_track, music_directory_links
+from cogs.music import DiagnosticTone, MeteredPCM, voice_blocker, wait_voice_encryption, Music, Song, stream_needs_refresh, extract_track, lookup_track, music_directory_links, MusicSearchModal, MusicPanelContext
 from urllib.parse import urlparse, parse_qs, unquote
 import asyncio
 import time
 
 class VoiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_control_panel_persistent_and_modal_buttons_do_not_fetch_audio(self):
+        cog = Music(MagicMock())
+        self.assertTrue(cog.control_view.is_persistent())
+        self.assertEqual(len(cog.control_view.children), 10)
+        self.assertEqual(len({b.custom_id for b in cog.control_view.children}), 10)
+        cog.panel_allowed = AsyncMock(return_value=True)
+        interaction = MagicMock()
+        interaction.response.send_modal = AsyncMock()
+        with patch("cogs.music.lookup_track", new=AsyncMock()) as lookup:
+            for action in ("play", "find"):
+                await cog.panel_action(interaction, action)
+                modal = interaction.response.send_modal.await_args.args[0]
+                self.assertIsInstance(modal, MusicSearchModal)
+                self.assertEqual(modal.directory, action == "find")
+            lookup.assert_not_awaited()
+
+    async def test_idle_controls_never_delete_permanent_panel(self):
+        cog = Music(MagicMock())
+        cog.panel_allowed = AsyncMock(return_value=True)
+        interaction = MagicMock()
+        interaction.guild.id = 77
+        interaction.guild.voice_client = None
+        interaction.response.send_message = AsyncMock()
+        interaction.message.delete = AsyncMock()
+        await cog.panel_action(interaction, "stop")
+        interaction.response.send_message.assert_awaited_once()
+        interaction.message.delete.assert_not_awaited()
+        self.assertEqual(cog.states, {})
+
+    async def test_panel_requires_same_voice_channel_for_playback(self):
+        cog = Music(MagicMock())
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 777
+        channel = MagicMock(spec=discord.VoiceChannel)
+        channel.id = 123
+        channel.permissions_for.return_value = discord.Permissions(view_channel=True)
+        user = MagicMock(spec=discord.Member)
+        user.guild = guild
+        user.bot = user.pending = False
+        user.voice = SimpleNamespace(channel=object())
+        guild.voice_client = None
+        interaction = SimpleNamespace(guild=guild, user=user, channel=channel,
+                                      response=SimpleNamespace(send_message=AsyncMock()))
+        self.assertFalse(await cog.panel_allowed(interaction, voice=True))
+        self.assertTrue(await cog.panel_allowed(interaction, voice=False))
+        user.voice.channel = channel
+        self.assertTrue(await cog.panel_allowed(interaction, voice=True))
+
     def test_music_directory_encodes_queries_and_uses_official_hosts(self):
         query = "Artist & track #1 / original"
         links = music_directory_links(query)
