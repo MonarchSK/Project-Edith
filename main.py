@@ -555,6 +555,7 @@ async def slash_help(interaction: discord.Interaction):
 @bot.hybrid_command(name="panel", description="Open the interactive EDITH command center.")
 @commands.guild_only()
 async def command_panel(ctx):
+    await ctx.defer(ephemeral=True)
     from core.routing import is_backup_channel
     if dedicated_backup_guild(ctx.guild.id) or is_backup_channel(ctx.channel):
         return await ctx.send("Command center is unavailable here.", ephemeral=True)

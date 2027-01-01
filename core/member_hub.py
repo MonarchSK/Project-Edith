@@ -1,6 +1,8 @@
 """One public entry point for the six owner-selected community panels."""
 import discord
 import asyncio
+import time
+import traceback
 
 from core.presentation import panel_embed
 from core.routing import dedicated_backup_guild, is_backup_channel
@@ -65,6 +67,20 @@ async def reboot_access(dispatcher, guild, member, channel):
         return False
 
 
+async def interaction_failure(interaction, error, *, label="Nexus"):
+    # Component callbacks do not pass through the bot's slash error handler.
+    print(f"[NEXUS ERROR] {label}: {type(error).__name__}", flush=True)
+    traceback.print_exception(type(error),error,error.__traceback__)
+    try:
+        message="EDITH could not complete that action. Please reopen the panel and try again."
+        if interaction.response.is_done():
+            await interaction.followup.send(message,ephemeral=True)
+        else:
+            await interaction.response.send_message(message,ephemeral=True)
+    except discord.HTTPException:
+        pass
+
+
 def reboot_confirmation():
     return make_embed("EDITH // Reboot", "Restart the bot for all servers? Active music sessions will end. The SQLite database is committed before restart.",
                       tone="warning", section="Owner maintenance")
@@ -81,34 +97,39 @@ class RebootConfirmView(discord.ui.View):
         valid = (not self.used and not self.is_finished() and interaction.guild
                  and interaction.guild.id == self.guild_id and interaction.channel
                  and interaction.channel.id == self.channel_id and interaction.user.id == self.owner_id
-                 and await reboot_access(self.dispatcher, interaction.guild, interaction.user, interaction.channel))
+                 and await asyncio.wait_for(reboot_access(self.dispatcher, interaction.guild, interaction.user, interaction.channel),timeout=12))
         valid = valid and not self.used and not self.is_finished()
         if not valid:
-            await interaction.response.send_message("This reboot confirmation is unavailable.", ephemeral=True)
+            await interaction.followup.send("This reboot confirmation is unavailable.", ephemeral=True)
         return bool(valid)
 
     @discord.ui.button(label="Confirm reboot", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction, button):
+        await interaction.response.defer()
         if not await self.allowed(interaction):
             return
         self.used = True
         if not self.dispatcher.bot.schedule_reboot():
-            await interaction.response.edit_message(content="A reboot is already scheduled.", embed=None, view=None)
+            await interaction.edit_original_response(content="A reboot is already scheduled.", embed=None, view=None)
             self.stop()
             return
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             embed=make_embed("EDITH // Restart requested", "The bot will reconnect shortly.",
                              tone="warning", section="Owner maintenance"), view=None)
         self.stop()
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction, button):
+        await interaction.response.defer()
         if not await self.allowed(interaction):
             return
         self.used = True
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             embed=make_embed("Reboot cancelled", "EDITH remains online.", section="Owner maintenance"), view=None)
         self.stop()
+
+    async def on_error(self, interaction, error, item):
+        await interaction_failure(interaction,error,label="Reboot confirmation")
 
 def fresh_view(dispatcher, key):
     """Create a per-message view; never mutate the globally registered persistent views."""
@@ -142,28 +163,37 @@ class ModuleSelector(discord.ui.Select):
                      for key, (label, description) in MODULES.items()])
 
     async def callback(self, interaction):
-        dispatcher = self.dispatcher
-        key = self.values[0]
-        if key not in MODULES or not await hub_access(dispatcher, interaction):
-            return await interaction.response.send_message("Nexus is unavailable here.", ephemeral=True)
-        # The birthday roster includes member dates. Do not expose a previously
-        # private roster to users who cannot view its original channel.
-        if key == "birthdays":
-            old = await dispatcher.target(interaction.guild, key)
-            if old and not old.permissions_for(interaction.user).view_channel:
-                return await interaction.response.send_message("Birthday registry is restricted.", ephemeral=True)
-        if key == "roles":
-            cog = dispatcher.bot.get_cog("RoleHub")
-            if not cog or not await cog.allowed_member(interaction.guild, interaction.user):
-                return await interaction.response.send_message("Role Nexus is unavailable.", ephemeral=True)
+        start=time.monotonic()
+        # Acknowledge Discord immediately, before any SQLite/permission work.
         await interaction.response.defer(ephemeral=True, thinking=True)
-        content = await dispatcher.content(interaction.guild, key)
+        values=(interaction.data or {}).get("values", [])
+        key=values[0] if len(values)==1 else None
+        try:
+            await asyncio.wait_for(self.open_module(interaction,key),timeout=15)
+            print(f"[NEXUS] Module {key if key in MODULES else 'unknown'} handled in {time.monotonic()-start:.2f}s",flush=True)
+        except Exception as exc:
+            await interaction_failure(interaction,exc,label="Module")
+
+    async def open_module(self, interaction, key):
+        dispatcher=self.dispatcher
+        if key not in MODULES or not await hub_access(dispatcher,interaction):
+            return await interaction.followup.send("Nexus is unavailable here. Check your access or reopen /panel.",ephemeral=True)
+        # The birthday roster includes member dates. Keep its original access boundary.
+        if key=="birthdays":
+            old=await dispatcher.target(interaction.guild,key)
+            if old and not old.permissions_for(interaction.user).view_channel:
+                return await interaction.followup.send("Birthday registry is restricted.",ephemeral=True)
+        if key=="roles":
+            cog=dispatcher.bot.get_cog("RoleHub")
+            if not cog or not await cog.allowed_member(interaction.guild,interaction.user):
+                return await interaction.followup.send("Role Nexus is unavailable.",ephemeral=True)
+        content=await dispatcher.content(interaction.guild,key)
         if not content:
-            return await interaction.followup.send("Module is unavailable.", ephemeral=True)
-        embed, _ = content
-        view = fresh_view(dispatcher, key)
-        view.timeout = 300
-        await interaction.followup.send(embed=embed, view=view, ephemeral=True,
+            return await interaction.followup.send("Module is unavailable.",ephemeral=True)
+        embed,_=content
+        view=fresh_view(dispatcher,key)
+        view.timeout=300
+        await interaction.followup.send(embed=embed,view=view,ephemeral=True,
                                        allowed_mentions=discord.AllowedMentions.none())
 
 class MemberHubView(discord.ui.View):
@@ -177,9 +207,13 @@ class MemberHubView(discord.ui.View):
         self.add_item(reboot)
 
     async def reboot(self, interaction):
-        if not await reboot_access(self.dispatcher, interaction.guild, interaction.user, interaction.channel):
-            return await interaction.response.send_message("Only the application owner can reboot EDITH from Nexus.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        if not await asyncio.wait_for(reboot_access(self.dispatcher,interaction.guild,interaction.user,interaction.channel),timeout=12):
+            return await interaction.followup.send("Only the application owner can reboot EDITH from Nexus.",ephemeral=True)
         if self.dispatcher.bot.reboot_requested:
-            return await interaction.response.send_message("A reboot is already scheduled.", ephemeral=True)
-        await interaction.response.send_message(embed=reboot_confirmation(), ephemeral=True,
-            view=RebootConfirmView(self.dispatcher, interaction.user.id, interaction.guild.id, interaction.channel.id))
+            return await interaction.followup.send("A reboot is already scheduled.",ephemeral=True)
+        await interaction.followup.send(embed=reboot_confirmation(),ephemeral=True,
+            view=RebootConfirmView(self.dispatcher,interaction.user.id,interaction.guild.id,interaction.channel.id))
+
+    async def on_error(self, interaction, error, item):
+        await interaction_failure(interaction,error,label="Member Hub")

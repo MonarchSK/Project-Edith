@@ -1,4 +1,5 @@
 import unittest
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -105,7 +106,9 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
         self.bot.application=SimpleNamespace(team=None,owner=SimpleNamespace(id=7))
         self.bot.schedule_reboot=MagicMock(return_value=True)
         self.bot.reboot_requested=False
-        interaction=SimpleNamespace(guild=guild,user=member,channel=channel,response=SimpleNamespace(send_message=AsyncMock(),edit_message=AsyncMock()))
+        interaction=SimpleNamespace(guild=guild,user=member,channel=channel,
+            data={"values":["levels"]},response=SimpleNamespace(defer=AsyncMock(),send_message=AsyncMock(),is_done=lambda:True),
+            followup=SimpleNamespace(send=AsyncMock()),edit_original_response=AsyncMock())
         return interaction
 
     async def test_reboot_owner_only_and_exact_channel(self):
@@ -122,7 +125,7 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
     async def test_reboot_confirm_once_and_cancel(self):
         i=self.reboot_fixture()
         await MemberHubView(self.cog).reboot(i)
-        view=i.response.send_message.await_args.kwargs["view"]
+        view=i.followup.send.await_args.kwargs["view"]
         self.assertIsInstance(view,RebootConfirmView)
         i.user.id=8
         await view.confirm.callback(i)
@@ -135,4 +138,42 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
         view=RebootConfirmView(self.cog,7,123,88)
         await view.cancel.callback(i)
         await view.confirm.callback(i)
+        self.bot.schedule_reboot.assert_not_called()
+
+    async def test_module_acknowledges_before_access_and_load(self):
+        i=self.reboot_fixture()
+        view=MemberHubView(self.cog)
+        async def access(*args):
+            i.response.defer.assert_awaited_once_with(ephemeral=True,thinking=True)
+            await asyncio.sleep(0)
+            return True
+        self.cog.content=AsyncMock(return_value=(discord.Embed(title="Rank"),None))
+        with patch("core.member_hub.hub_access",side_effect=access):
+            await view.children[0].callback(i)
+        self.assertEqual(i.followup.send.await_args.kwargs["embed"].title,"Rank")
+        self.assertTrue(i.followup.send.await_args.kwargs["ephemeral"])
+        self.assertEqual(i.followup.send.await_args.kwargs["view"].timeout,300)
+
+    async def test_module_denial_and_error_are_private(self):
+        i=self.reboot_fixture()
+        view=MemberHubView(self.cog)
+        self.cog.content=AsyncMock()
+        with patch("core.member_hub.hub_access",new=AsyncMock(return_value=False)):
+            await view.children[0].callback(i)
+        self.cog.content.assert_not_awaited()
+        self.assertTrue(i.followup.send.await_args.kwargs["ephemeral"])
+        i.followup.send.reset_mock()
+        with patch("core.member_hub.hub_access",new=AsyncMock(side_effect=RuntimeError("simulated failure"))),patch("core.member_hub.traceback.print_exception"):
+            await view.children[0].callback(i)
+        self.assertIn("could not complete",i.followup.send.await_args.args[0])
+        self.assertTrue(i.followup.send.await_args.kwargs["ephemeral"])
+
+    async def test_reboot_acknowledges_before_owner_lookup(self):
+        i=self.reboot_fixture()
+        async def access(*args):
+            i.response.defer.assert_awaited_once_with(ephemeral=True,thinking=True)
+            return False
+        with patch("core.member_hub.reboot_access",side_effect=access):
+            await MemberHubView(self.cog).reboot(i)
+        self.assertIn("Only the application owner",i.followup.send.await_args.args[0])
         self.bot.schedule_reboot.assert_not_called()

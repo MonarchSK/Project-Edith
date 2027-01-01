@@ -114,6 +114,7 @@ class CategorySelect(discord.ui.Select):
     async def callback(self, interaction):
         if not interaction.guild or dedicated_backup_guild(interaction.guild.id) or is_backup_channel(interaction.channel):
             return await interaction.response.send_message("Command center is unavailable here.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
         key=self.values[0]
         view=None
         if key=="full":
@@ -128,7 +129,7 @@ class CategorySelect(discord.ui.Select):
             if any(k==key for k,_,_ in panel_pages(self.bot)):
                 view=CommandDetailView(self.bot,key,interaction)
         kwargs={"view": view} if view is not None else {}
-        await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none(), **kwargs)
+        await interaction.followup.send(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none(), **kwargs)
 
 class CommandPanel(discord.ui.View):
     def __init__(self, bot):
@@ -141,6 +142,10 @@ class CommandPanel(discord.ui.View):
             await interaction.response.send_message("Command center is unavailable here.", ephemeral=True)
             return False
         return True
+
+    async def on_error(self,interaction,error,item):
+        from core.member_hub import interaction_failure
+        await interaction_failure(interaction,error,label="Command Matrix")
 
     @discord.ui.button(label="My rank", emoji="📊", style=discord.ButtonStyle.primary,
                        custom_id="edith:command-panel:rank:v1", row=1)

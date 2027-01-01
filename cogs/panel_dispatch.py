@@ -10,7 +10,7 @@ from discord.ext import commands
 import config
 from core.command_panel import PANEL_TITLE
 from core.onboarding_ui import onboarding_view
-from core.member_hub import HUB_NAME, HUB_TOPIC, MODULES, MemberHubView, hub_embed
+from core.member_hub import HUB_NAME, HUB_TOPIC, MODULES, MemberHubView, hub_embed, interaction_failure
 from core.presentation import panel_embed
 from core.routing import configured_channel, dedicated_backup_guild, is_backup_channel
 
@@ -82,9 +82,14 @@ class ActivityView(discord.ui.View):
         if not cog:
             return await interaction.response.send_message("Module unavailable.", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
-        payload = (await cog.rank_message(interaction.user, interaction.channel, private=True) if self.mode == "levels"
-                   else {"embed": await cog.status_embed(guild, interaction.user)})
-        await interaction.followup.send(**payload, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        try:
+            if self.mode == "levels":
+                payload = await asyncio.wait_for(cog.rank_message(interaction.user,interaction.channel,private=True),timeout=20)
+            else:
+                payload = {"embed": await asyncio.wait_for(cog.status_embed(guild,interaction.user),timeout=20)}
+            await interaction.followup.send(**payload,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+        except Exception as exc:
+            await interaction_failure(interaction,exc,label=f"Activity {self.mode}")
 
 def levels_embed():
     from core.progression import MILESTONE_ROLES, MAX_LEVEL
