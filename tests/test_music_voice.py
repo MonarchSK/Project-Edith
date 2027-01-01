@@ -6,9 +6,56 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, AsyncMock, patch
 import discord
-from cogs.music import DiagnosticTone, MeteredPCM, voice_blocker, wait_voice_encryption, Music
+from cogs.music import DiagnosticTone, MeteredPCM, voice_blocker, wait_voice_encryption, Music, Song, stream_needs_refresh, extract_track, lookup_track
+import asyncio
+import time
 
 class VoiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_search_cache_is_guild_isolated_and_preserves_requester_and_age(self):
+        cog = Music(SimpleNamespace(loop=asyncio.get_running_loop()))
+        first, second = object(), object()
+        with patch("cogs.music.lookup_track", new=AsyncMock(return_value={"title": "Test", "url": "https://example.invalid/manifest"})) as lookup:
+            a = await cog.resolve_song(1, "Test Track", first)
+            b = await cog.resolve_song(1, "test track", second)
+            self.assertEqual(lookup.await_count, 1)
+            self.assertIs(b.requester, second)
+            self.assertIsNot(a, b)
+            self.assertEqual(a.extracted_at, b.extracted_at)
+            await cog.resolve_song(2, "test track", second)
+            self.assertEqual(lookup.await_count, 2)
+            data, age, _ = cog.search_cache[(1, "test track")]
+            cog.search_cache[(1, "test track")] = (data, age, time.monotonic()-1)
+            await cog.resolve_song(1, "test track", second)
+            self.assertEqual(lookup.await_count, 3)
+            await cog.resolve_song(1, "https://example.invalid/private", first)
+            await cog.resolve_song(1, "https://example.invalid/private", second)
+            self.assertEqual(lookup.await_count, 5)
+            lookup.assert_any_await("scsearch1:Test Track", cog.bot.loop)
+
+    def test_fresh_manifest_is_not_re_resolved_but_stale_stream_is(self):
+        song = Song({"url": "https://example.invalid/manifest"}, object())
+        self.assertFalse(stream_needs_refresh(song))
+        song.extracted_at -= 601
+        self.assertTrue(stream_needs_refresh(song))
+        song.extracted_at = time.time()
+        song.stream_url = ""
+        self.assertTrue(stream_needs_refresh(song))
+
+    def test_extract_single_result_and_never_downloads(self):
+        with patch("cogs.music.yt_dlp.YoutubeDL") as factory:
+            extractor = factory.return_value.__enter__.return_value
+            extractor.extract_info.return_value = {"entries": [None, {"url": "https://example.invalid/test"}]}
+            self.assertEqual(extract_track("scsearch1:Test")["url"], "https://example.invalid/test")
+            extractor.extract_info.assert_called_once_with("scsearch1:Test", download=False)
+            extractor.extract_info.return_value = {"entries": []}
+            with self.assertRaises(ValueError):
+                extract_track("scsearch1:missing")
+
+    async def test_lookup_has_deadline(self):
+        with patch("cogs.music.SEARCH_TIMEOUT", 0.001), patch("cogs.music.extract_track", side_effect=lambda _: time.sleep(0.05)):
+            with self.assertRaises(asyncio.TimeoutError):
+                await lookup_track("test")
+
     def test_tone_is_finite_non_silent_discord_pcm(self):
         tone = DiagnosticTone(frames=3)
         meter = MeteredPCM(tone)

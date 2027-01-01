@@ -4,6 +4,7 @@ import stat
 import shutil
 import asyncio
 import collections
+from concurrent.futures import ThreadPoolExecutor
 import random
 import math
 import struct
@@ -95,7 +96,10 @@ YTDL_OPTIONS = {
     'logtostderr': False,
     'quiet': True,
     'no_warnings': True,
-    'default_search': 'scsearch',
+    'default_search': 'scsearch1',
+    'socket_timeout': 8,
+    'retries': 1,
+    'extractor_retries': 1,
     'source_address': '0.0.0.0',
     'http_headers': {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -189,6 +193,35 @@ async def wait_voice_encryption(vc, timeout=8.0):
     return False
 
 
+SEARCH_TIMEOUT = 25.0
+SEARCH_CACHE_TTL = 60.0
+SEARCH_CACHE_LIMIT = 128
+STREAM_MAX_AGE = 600.0
+SEARCH_EXECUTOR = ThreadPoolExecutor(max_workers=3, thread_name_prefix="edith-search")
+
+
+def extract_track(query):
+    """Resolve a single result without downloading media."""
+    with yt_dlp.YoutubeDL(dict(YTDL_OPTIONS)) as ydl:
+        data = ydl.extract_info(query, download=False)
+        if data and 'entries' in data:
+            data = next((entry for entry in (data['entries'] or []) if entry), None)
+    if not data or not data.get('url'):
+        raise ValueError("No playable audio track could be located.")
+    return data
+
+
+async def lookup_track(query, loop=None):
+    loop = loop or asyncio.get_running_loop()
+    return await asyncio.wait_for(
+        loop.run_in_executor(SEARCH_EXECUTOR, extract_track, query), timeout=SEARCH_TIMEOUT
+    )
+
+
+def stream_needs_refresh(song):
+    return not song.stream_url or time.time() - song.extracted_at > STREAM_MAX_AGE
+
+
 class Song:
     def __init__(self, data: dict, requester: discord.Member):
         self.data = data
@@ -203,25 +236,11 @@ class Song:
 
     @classmethod
     async def from_query(cls, query: str, requester: discord.Member, loop=None):
-        loop = loop or asyncio.get_running_loop()
-
-        def extract():
-            ydl_opts = dict(YTDL_OPTIONS)
-            if not query.startswith(("http://", "https://")):
-                search_query = f"scsearch:{query}"
-            else:
-                search_query = query
-
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                return ydl.extract_info(search_query, download=False)
-
-        data = await loop.run_in_executor(None, extract)
-
-        if 'entries' in data:
-            if not data['entries']:
-                raise ValueError("No matching audio track could be located.")
-            data = data['entries'][0]
-
+        query = query.strip()
+        if not query:
+            raise ValueError("Enter a track title or URL.")
+        search_query = query if query.startswith(("http://", "https://")) else f"scsearch1:{query}"
+        data = await lookup_track(search_query, loop)
         return cls(data, requester)
 
     def format_duration(self) -> str:
@@ -376,16 +395,12 @@ class GuildMusicState:
             self.current_song = self.queue.popleft()
 
             stream_url = self.current_song.stream_url
-            url_age = time.time() - getattr(self.current_song, "extracted_at", 0)
-            if not stream_url or "manifest" in stream_url or url_age > 600:
+            if stream_needs_refresh(self.current_song):
                 try:
-                    with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ydl:
-                        refreshed = await self.bot.loop.run_in_executor(
-                            None, lambda: ydl.extract_info(self.current_song.webpage_url, download=False)
-                        )
-                        stream_url = refreshed.get('url', stream_url)
-                        self.current_song.stream_url = stream_url
-                        self.current_song.extracted_at = time.time()
+                    refreshed = await lookup_track(self.current_song.webpage_url, self.bot.loop)
+                    stream_url = refreshed.get('url', stream_url)
+                    self.current_song.stream_url = stream_url
+                    self.current_song.extracted_at = time.time()
                 except Exception as e:
                     print(f"[STREAM REFRESH ERROR] {e}")
 
@@ -495,11 +510,39 @@ class Music(commands.Cog):
         self.bot = bot
         self.states: dict[int, GuildMusicState] = {}
         self.voice_test_times: dict[int, float] = {}
+        self.search_cache = collections.OrderedDict()
         self.music_channel_locks = collections.defaultdict(asyncio.Lock)
         self.persistent_view = MusicPlayerControllerView()
 
     async def cog_load(self):
         self.bot.add_view(self.persistent_view)
+
+    async def resolve_song(self, guild_id, query, requester):
+        """Short, bounded, guild-isolated cache of named searches only."""
+        query = query.strip()
+        key = (guild_id, query.casefold()) if query and not query.lower().startswith(("http://", "https://")) else None
+        started = time.monotonic()
+        cached = self.search_cache.get(key) if key is not None else None
+        if cached:
+            data, extracted_at, expires = cached
+            if started < expires:
+                self.search_cache.move_to_end(key)
+                song = Song(dict(data), requester)
+                song.extracted_at = extracted_at
+                print(f"[MUSIC SEARCH {guild_id}] cache=hit seconds={time.monotonic()-started:.2f}")
+                return song
+            self.search_cache.pop(key, None)
+        song = await Song.from_query(query, requester=requester, loop=self.bot.loop)
+        if key is not None:
+            data = {field: song.data[field] for field in
+                    ("title", "webpage_url", "url", "duration", "thumbnail", "uploader")
+                    if field in song.data}
+            self.search_cache[key] = (data, song.extracted_at, time.monotonic() + SEARCH_CACHE_TTL)
+            self.search_cache.move_to_end(key)
+            while len(self.search_cache) > SEARCH_CACHE_LIMIT:
+                self.search_cache.popitem(last=False)
+        print(f"[MUSIC SEARCH {guild_id}] cache=miss seconds={time.monotonic()-started:.2f}")
+        return song
 
     def get_music_state(self, guild: discord.Guild) -> GuildMusicState:
         if guild.id not in self.states or self.states[guild.id].audio_loop_task.done():
@@ -683,9 +726,13 @@ class Music(commands.Cog):
         state.text_channel = interaction.channel
 
         try:
-            song = await Song.from_query(query, requester=interaction.user, loop=self.bot.loop)
+            song = await self.resolve_song(interaction.guild.id, query, interaction.user)
+        except asyncio.TimeoutError:
+            await interaction.followup.send("Search timed out. Try again shortly.", ephemeral=True)
+            return
         except Exception as e:
-            await interaction.followup.send(f"❌ Failed to resolve track: `{e}`", ephemeral=True)
+            print(f"[MUSIC SEARCH {interaction.guild.id}] error={type(e).__name__}")
+            await interaction.followup.send("Could not resolve the track. Try a more specific title or valid link.", ephemeral=True)
             return
 
         state.queue.append(song)
@@ -718,9 +765,13 @@ class Music(commands.Cog):
 
         load_msg = await ctx.send("🔍 *Searching stream tracks...*")
         try:
-            song = await Song.from_query(query, requester=ctx.author, loop=self.bot.loop)
+            song = await self.resolve_song(ctx.guild.id, query, ctx.author)
+        except asyncio.TimeoutError:
+            await load_msg.edit(content="Search timed out. Try again shortly.")
+            return
         except Exception as e:
-            await load_msg.edit(content=f"❌ Failed to resolve audio: `{e}`")
+            print(f"[MUSIC SEARCH {ctx.guild.id}] error={type(e).__name__}")
+            await load_msg.edit(content="Could not resolve the track. Try a more specific title or valid link.")
             return
 
         state.queue.append(song)
