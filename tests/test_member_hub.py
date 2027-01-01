@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import config
 from cogs.panel_dispatch import PanelDispatch, TARGETS
-from core.member_hub import HUB_NAME, HUB_TOPIC, MODULES, MemberHubView, hub_embed, hub_access
+from core.member_hub import HUB_NAME, HUB_TOPIC, MODULES, MemberHubView, hub_embed, hub_access, reboot_access, RebootConfirmView
 
 class Settings:
     def __init__(self):
@@ -29,6 +29,7 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
         view = MemberHubView(self.cog)
         self.assertTrue(view.is_persistent())
         self.assertEqual({option.value for option in view.children[0].options},set(MODULES))
+        self.assertEqual(view.children[1].custom_id,"edith:member-nexus:reboot:v1")
         self.assertIn("/panel/nexus.png", hub_embed().image.url)
 
     async def test_dispatch_skips_only_selected_panels_after_success(self):
@@ -93,3 +94,45 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await hub_access(self.cog,interaction))
         member.roles=[role]
         self.assertTrue(await hub_access(self.cog,interaction))
+
+    def reboot_fixture(self):
+        guild=SimpleNamespace(id=123)
+        member=MagicMock(spec=discord.Member)
+        member.guild=guild; member.bot=False; member.pending=False; member.id=7
+        member.guild_permissions=discord.Permissions(administrator=True)
+        channel=SimpleNamespace(id=88,permissions_for=lambda who:discord.Permissions(view_channel=True,read_message_history=True))
+        self.cog.hub_channel=AsyncMock(return_value=channel)
+        self.bot.application=SimpleNamespace(team=None,owner=SimpleNamespace(id=7))
+        self.bot.schedule_reboot=MagicMock(return_value=True)
+        self.bot.reboot_requested=False
+        interaction=SimpleNamespace(guild=guild,user=member,channel=channel,response=SimpleNamespace(send_message=AsyncMock(),edit_message=AsyncMock()))
+        return interaction
+
+    async def test_reboot_owner_only_and_exact_channel(self):
+        i=self.reboot_fixture()
+        self.assertTrue(await reboot_access(self.cog,i.guild,i.user,i.channel))
+        self.assertFalse(await reboot_access(self.cog,i.guild,i.user,SimpleNamespace(id=99)))
+        i.user.id=8
+        self.assertFalse(await reboot_access(self.cog,i.guild,i.user,i.channel))
+        self.bot.application.team=SimpleNamespace(owner_id=8)
+        self.assertTrue(await reboot_access(self.cog,i.guild,i.user,i.channel))
+        i.guild.id=456
+        self.assertFalse(await reboot_access(self.cog,i.guild,i.user,i.channel))
+
+    async def test_reboot_confirm_once_and_cancel(self):
+        i=self.reboot_fixture()
+        await MemberHubView(self.cog).reboot(i)
+        view=i.response.send_message.await_args.kwargs["view"]
+        self.assertIsInstance(view,RebootConfirmView)
+        i.user.id=8
+        await view.confirm.callback(i)
+        self.bot.schedule_reboot.assert_not_called()
+        i.user.id=7
+        await view.confirm.callback(i)
+        await view.confirm.callback(i)
+        self.bot.schedule_reboot.assert_called_once()
+        self.bot.schedule_reboot.reset_mock()
+        view=RebootConfirmView(self.cog,7,123,88)
+        await view.cancel.callback(i)
+        await view.confirm.callback(i)
+        self.bot.schedule_reboot.assert_not_called()

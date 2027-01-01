@@ -210,6 +210,8 @@ class UtilityBot(commands.Bot):
         self.db_path: str = DB_PATH
         self._extensions_loaded = False
         self._initial_ready_done = False
+        self.reboot_requested = False
+        self.reboot_task = None
         self.boot_start_time = time.time()
         self.cog_load_status = {}
         self.slash_sync_count = 0
@@ -471,6 +473,18 @@ class UtilityBot(commands.Bot):
 
         await ctx.send(f"Something went wrong while running `.{ctx.command}`.", delete_after=6)
 
+    def schedule_reboot(self):
+        if self.reboot_requested or self.is_closed():
+            return False
+        self.reboot_requested = True
+        self.reboot_task = asyncio.create_task(self._graceful_reboot())
+        return True
+
+    async def _graceful_reboot(self):
+        await asyncio.sleep(2)
+        print("[REBOOT] Owner-confirmed restart; closing gateway and database.", flush=True)
+        await self.close()
+
     async def close(self):
         try:
             # Stop cogs and gateway before closing their shared connection.
@@ -562,17 +576,36 @@ async def version_command(ctx: commands.Context):
         section="Version"), ephemeral=True)
 
 
+@bot.hybrid_command(name="reboot", description="Owner: restart EDITH from Nexus.")
+@commands.guild_only()
+async def reboot_command(ctx: commands.Context):
+    from core.member_hub import reboot_access, reboot_confirmation, RebootConfirmView
+    dispatcher = bot.get_cog("PanelDispatch")
+    await ctx.defer(ephemeral=True)
+    if not await reboot_access(dispatcher, ctx.guild, ctx.author, ctx.channel):
+        return await ctx.send("Only the application owner can reboot EDITH from Nexus.", ephemeral=True)
+    if bot.reboot_requested:
+        return await ctx.send("A reboot is already scheduled.", ephemeral=True)
+    await ctx.send(embed=reboot_confirmation(), ephemeral=True,
+                   view=RebootConfirmView(dispatcher, ctx.author.id, ctx.guild.id, ctx.channel.id))
+
+
 async def main():
     token = getattr(config, "TOKEN", None) or os.getenv("DISCORD_TOKEN")
     if not token:
         raise ValueError("CRITICAL: DISCORD_TOKEN is missing from config.py and environment variables.")
     async with bot:
         await bot.start(token)
+        if bot.reboot_task is not None:
+            await bot.reboot_task
+    return bot.reboot_requested
 
 
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
+        if asyncio.run(main()):
+            print("[REBOOT] Relaunching EDITH process.", flush=True)
+            os.execv(sys.executable, [sys.executable, *sys.argv])
     except (KeyboardInterrupt, SystemExit):
         print("[SHUTDOWN] Bot process terminated cleanly.")
 

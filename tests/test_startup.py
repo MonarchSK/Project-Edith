@@ -8,10 +8,18 @@ import asyncio
 import discord
 
 import config
-from main import bot, generate_command_directory_embed
+from main import bot, UtilityBot, generate_command_directory_embed
 
 
 class StartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reboot_schedules_single_graceful_close(self):
+        instance=UtilityBot()
+        with patch.object(instance,"close",new=AsyncMock()), patch("main.asyncio.sleep",new=AsyncMock()):
+            self.assertTrue(instance.schedule_reboot())
+            self.assertFalse(instance.schedule_reboot())
+            await instance.reboot_task
+            instance.close.assert_awaited_once()
+
     async def test_existing_cogs_and_commands_load(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(config, "BACKUP_CHANNEL_ID", 0):
             bot.db_path = str(Path(directory) / "startup.db")
@@ -26,6 +34,8 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
                     names = {command.name for command in bot.tree.get_commands()}
                     self.assertIsNotNone(bot.get_command("musicsearch"))
                     self.assertIn("musicsearch", names)
+                    self.assertIn("reboot", names)
+                    self.assertIsNotNone(bot.get_command("reboot"))
                     self.assertTrue({"rank", "afk", "play", "backup", "serverconfig", "serveraudit", "securitysetup", "bumpstatus", "bumpaccess", "ai", "aiclear", "aiusage", "aiprivacy", "aiconfig", "dashboard", "giveawaypanel", "giveawaystart", "giveawayend", "giveawayreroll", "giveawaycancel", "giveawaylist", "giveawayinfo", "competitionstart", "competitioncancel", "competitionlist", "onboard", "onboardconfig", "onboardpanel", "onboardinginfo", "rolesetup", "roleclean", "rolemanage", "panel", "updatepanel", "roles", "rolespanel"}.issubset(names))
                     self.assertTrue({"help", "version", "terms", "privacy"}.issubset(names))
                     self.assertIsNotNone(bot.get_command("version"))

@@ -1,8 +1,10 @@
 """One public entry point for the six owner-selected community panels."""
 import discord
+import asyncio
 
 from core.presentation import panel_embed
 from core.routing import dedicated_backup_guild, is_backup_channel
+from core.presentation import make_embed
 
 HUB_NAME = "edith-nexus"
 HUB_TITLE = "EDITH // NEXUS"
@@ -38,6 +40,75 @@ async def hub_access(dispatcher, interaction):
         role = await welcome.member_role(guild)
         return bool(role and (role in member.roles or member.guild_permissions.administrator))
     return True
+
+
+async def reboot_access(dispatcher, guild, member, channel):
+    """Only the Discord application owner (or team owner) in the actual Nexus."""
+    if (not dispatcher or not guild or not isinstance(member, discord.Member)
+            or member.bot or member.pending or member.guild.id != guild.id
+            or dedicated_backup_guild(guild.id) or not channel or is_backup_channel(channel)
+            or not await dispatcher.hub_enabled(guild)):
+        return False
+    hub = await dispatcher.hub_channel(guild, create=False)
+    if not hub or channel.id != hub.id:
+        return False
+    perms = hub.permissions_for(member)
+    if not (perms.view_channel and perms.read_message_history):
+        return False
+    try:
+        app = getattr(dispatcher.bot, "application", None)
+        if app is None:
+            app = await asyncio.wait_for(dispatcher.bot.application_info(), timeout=5)
+        owner_id = app.team.owner_id if app.team else app.owner.id
+        return member.id == owner_id
+    except (discord.HTTPException, asyncio.TimeoutError, AttributeError):
+        return False
+
+
+def reboot_confirmation():
+    return make_embed("EDITH // Reboot", "Restart the bot for all servers? Active music sessions will end. The SQLite database is committed before restart.",
+                      tone="warning", section="Owner maintenance")
+
+
+class RebootConfirmView(discord.ui.View):
+    def __init__(self, dispatcher, owner_id, guild_id, channel_id):
+        super().__init__(timeout=45)
+        self.dispatcher = dispatcher
+        self.owner_id, self.guild_id, self.channel_id = owner_id, guild_id, channel_id
+        self.used = False
+
+    async def allowed(self, interaction):
+        valid = (not self.used and not self.is_finished() and interaction.guild
+                 and interaction.guild.id == self.guild_id and interaction.channel
+                 and interaction.channel.id == self.channel_id and interaction.user.id == self.owner_id
+                 and await reboot_access(self.dispatcher, interaction.guild, interaction.user, interaction.channel))
+        valid = valid and not self.used and not self.is_finished()
+        if not valid:
+            await interaction.response.send_message("This reboot confirmation is unavailable.", ephemeral=True)
+        return bool(valid)
+
+    @discord.ui.button(label="Confirm reboot", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        if not await self.allowed(interaction):
+            return
+        self.used = True
+        if not self.dispatcher.bot.schedule_reboot():
+            await interaction.response.edit_message(content="A reboot is already scheduled.", embed=None, view=None)
+            self.stop()
+            return
+        await interaction.response.edit_message(
+            embed=make_embed("EDITH // Restart requested", "The bot will reconnect shortly.",
+                             tone="warning", section="Owner maintenance"), view=None)
+        self.stop()
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction, button):
+        if not await self.allowed(interaction):
+            return
+        self.used = True
+        await interaction.response.edit_message(
+            embed=make_embed("Reboot cancelled", "EDITH remains online.", section="Owner maintenance"), view=None)
+        self.stop()
 
 def fresh_view(dispatcher, key):
     """Create a per-message view; never mutate the globally registered persistent views."""
@@ -98,4 +169,17 @@ class ModuleSelector(discord.ui.Select):
 class MemberHubView(discord.ui.View):
     def __init__(self, dispatcher):
         super().__init__(timeout=None)
+        self.dispatcher = dispatcher
         self.add_item(ModuleSelector(dispatcher))
+        reboot = discord.ui.Button(label="Reboot bot", emoji="🔄", style=discord.ButtonStyle.secondary,
+                                   custom_id="edith:member-nexus:reboot:v1", row=1)
+        reboot.callback = self.reboot
+        self.add_item(reboot)
+
+    async def reboot(self, interaction):
+        if not await reboot_access(self.dispatcher, interaction.guild, interaction.user, interaction.channel):
+            return await interaction.response.send_message("Only the application owner can reboot EDITH from Nexus.", ephemeral=True)
+        if self.dispatcher.bot.reboot_requested:
+            return await interaction.response.send_message("A reboot is already scheduled.", ephemeral=True)
+        await interaction.response.send_message(embed=reboot_confirmation(), ephemeral=True,
+            view=RebootConfirmView(self.dispatcher, interaction.user.id, interaction.guild.id, interaction.channel.id))
