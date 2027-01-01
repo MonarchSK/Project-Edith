@@ -5,6 +5,8 @@ import shutil
 import asyncio
 import collections
 import random
+import math
+import struct
 from core.presentation import styled_embed
 import discord
 from discord import app_commands
@@ -94,8 +96,89 @@ YTDL_OPTIONS = {
 
 FFMPEG_OPTIONS = {
     'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -nostdin',
-    'options': '-vn -f s16le -ar 48000 -ac 2 -b:a 128k',
+    'options': '-vn',  # discord.py sets PCM format, channel count and sample rate
 }
+
+
+class DiagnosticTone(discord.AudioSource):
+    """Four seconds of locally generated, moderate-volume test tone; no music/network."""
+    def __init__(self, frames=200):
+        self.frame_count = 0
+        self.total_frames = frames
+
+    def read(self):
+        if self.frame_count >= self.total_frames:
+            return b""
+        start = self.frame_count * 960
+        self.frame_count += 1
+        # 48 kHz stereo signed 16-bit PCM, one 20 ms Discord audio frame.
+        samples = []
+        for index in range(960):
+            at = start + index
+            envelope = min(1.0, at / 480, (self.total_frames * 960 - at) / 480)
+            value = int(4200 * envelope * math.sin(2 * math.pi * 440 * at / 48000))
+            samples.extend((value, value))
+        return struct.pack("<1920h", *samples)
+
+
+class MeteredPCM(discord.AudioSource):
+    """Count PCM frames and sample their peak; never log or retain audio data."""
+    def __init__(self, source):
+        self.source = source
+        self.frames = 0
+        self.peak = 0
+
+    def read(self):
+        data = self.source.read()
+        if data:
+            self.frames += 1
+            # Meter the first few seconds and thereafter one frame per second.
+            if self.frames <= 100 or self.frames % 50 == 0:
+                self.peak = max(self.peak, max((abs(v[0]) for v in struct.iter_unpack("<h", data)), default=0))
+        return data
+
+    def cleanup(self):
+        self.source.cleanup()
+
+    def is_opus(self):
+        return False
+
+
+def voice_blocker(guild, channel):
+    me = guild.me
+    if me is None:
+        return "EDITH's server voice state is unavailable."
+    permissions = channel.permissions_for(me)
+    if not permissions.connect or not permissions.speak:
+        return "EDITH needs Connect and Speak permissions in this voice channel."
+    voice = me.voice
+    if voice and voice.channel == channel:
+        if voice.mute or voice.self_mute:
+            return "EDITH is muted. Unmute the bot in the voice channel."
+        if voice.suppress:
+            return "EDITH is suppressed on this stage. Make it a speaker."
+    return None
+
+
+def voice_encryption_status(vc):
+    """Optional discord.py 2.7 DAVE diagnostics; never read or log key material."""
+    connection = getattr(vc, "_connection", None)
+    version = getattr(connection, "dave_protocol_version", None)
+    ready = getattr(connection, "can_encrypt", None)
+    return version, ready
+
+
+async def wait_voice_encryption(vc, timeout=8.0):
+    """If DAVE was negotiated, do not start audio before encryption is ready."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while vc.is_connected():
+        version, ready = voice_encryption_status(vc)
+        if not isinstance(version, int) or version == 0 or ready:
+            return True
+        if asyncio.get_running_loop().time() >= deadline:
+            return False
+        await asyncio.sleep(0.25)
+    return False
 
 
 class Song:
@@ -304,26 +387,52 @@ class GuildMusicState:
                     executable=FFMPEG_EXECUTABLE,
                     **FFMPEG_OPTIONS
                 )
-                source = discord.PCMVolumeTransformer(raw_source, volume=0.8)
+                source = MeteredPCM(discord.PCMVolumeTransformer(raw_source, volume=0.8))
             except Exception as e:
                 print(f"[FFMPEG RUNTIME ERROR] {e}")
                 if self.text_channel:
                     await self.text_channel.send(f"⚠️ Audio decode failure: `{e}`", delete_after=8)
                 continue
 
+            vc = self.voice_client
+            if not vc or not vc.is_connected():
+                source.cleanup()
+                break
+            blocker = voice_blocker(self.guild, vc.channel)
+            if blocker:
+                source.cleanup()
+                if self.text_channel:
+                    await self.text_channel.send(blocker)
+                continue
+
+            if not await wait_voice_encryption(vc):
+                source.cleanup()
+                print(f"[MUSIC DAVE {self.guild.id}] encryption not ready: {voice_encryption_status(vc)}")
+                if self.text_channel:
+                    await self.text_channel.send("Discord voice encryption is not ready. Rejoin voice and try /testaudio.")
+                continue
+            result = {}
             def after_playback(err):
-                if err:
-                    print(f"[AUDIO RUNTIME ERROR] {err}")
+                result["error"] = type(err).__name__ if err else None
+                print(f"[MUSIC AUDIO {self.guild.id}] frames={source.frames} peak={source.peak} "
+                      f"error={result['error'] or 'none'}")
                 self.bot.loop.call_soon_threadsafe(self.play_next_song.set)
 
-            if not self.voice_client or not self.voice_client.is_connected():
-                break
-
-            self.voice_client.play(source, after=after_playback)
+            try:
+                vc.play(source, after=after_playback)
+            except Exception as exc:
+                source.cleanup()
+                print(f"[MUSIC START {self.guild.id}] {type(exc).__name__}")
+                if self.text_channel:
+                    await self.text_channel.send("Audio could not start. Try /testaudio to diagnose the voice connection.")
+                continue
             await self.update_controller_ui()
 
             await self.play_next_song.wait()
-            if self.current_song:
+            if source.frames == 0 or result.get("error"):
+                if self.text_channel:
+                    await self.text_channel.send("Audio stopped before successful decoding or hit a voice error. Use /testaudio.")
+            elif self.current_song:
                 self.history.append(self.current_song)
 
     async def _wait_for_queue(self):
@@ -388,72 +497,115 @@ class Music(commands.Cog):
         return self.states[guild.id]
 
     async def ensure_voice_connection(self, ctx_or_interaction) -> discord.VoiceClient | None:
-        user = ctx_or_interaction.user if isinstance(ctx_or_interaction, discord.Interaction) else ctx_or_interaction.author
-        if not user.voice or not user.voice.channel:
-            msg = "❌ You must be connected to a voice channel to use music directives."
-            if isinstance(ctx_or_interaction, discord.Interaction):
-                await ctx_or_interaction.response.send_message(msg, ephemeral=True)
-            else:
-                await ctx_or_interaction.send(msg, delete_after=5)
-            return None
-
+        interaction = isinstance(ctx_or_interaction, discord.Interaction)
+        user = ctx_or_interaction.user if interaction else ctx_or_interaction.author
         guild = ctx_or_interaction.guild
-        vc = guild.voice_client
+
+        async def reply(message):
+            if interaction:
+                if ctx_or_interaction.response.is_done():
+                    await ctx_or_interaction.followup.send(message, ephemeral=True)
+                else:
+                    await ctx_or_interaction.response.send_message(message, ephemeral=True)
+            else:
+                await ctx_or_interaction.send(message, delete_after=10)
+
+        if not guild or not isinstance(user, discord.Member) or not user.voice or not user.voice.channel:
+            await reply("Join a voice channel before using music commands.")
+            return None
         target_channel = user.voice.channel
-
-        if vc is None:
-            vc = await target_channel.connect(timeout=15.0, self_deaf=True)
-        elif vc.channel != target_channel:
-            await vc.move_to(target_channel)
-
+        blocker = voice_blocker(guild, target_channel)
+        if blocker:
+            await reply(blocker)
+            return None
+        vc = guild.voice_client
+        try:
+            if vc is None:
+                vc = await target_channel.connect(timeout=15.0, self_deaf=True)
+            elif not vc.is_connected():
+                await vc.disconnect(force=True)
+                vc = await target_channel.connect(timeout=15.0, self_deaf=True)
+            elif vc.channel != target_channel:
+                if vc.is_playing() or vc.is_paused():
+                    await reply("EDITH is already playing in another voice channel.")
+                    return None
+                await vc.move_to(target_channel)
+        except Exception as exc:
+            print(f"[MUSIC VOICE {guild.id}] {type(exc).__name__}")
+            await reply("EDITH could not connect to Discord voice. Check channel permissions and try again.")
+            return None
+        blocker = voice_blocker(guild, target_channel)
+        if blocker:
+            await reply(blocker)
+            return None
         return vc
 
-    @commands.command(name="testaudio")
+    @commands.hybrid_command(name="testaudio", description="Test Discord voice using a four-second local tone.")
+    @commands.guild_only()
+    @commands.cooldown(1, 15, commands.BucketType.guild)
     async def test_audio(self, ctx: commands.Context):
-        """Streams a raw direct MP3 file and outputs detailed voice pipe diagnostics."""
+        """Tests PCM/Opus/voice independently of FFmpeg and external music sites."""
+        await ctx.defer(ephemeral=True)
+        existing = ctx.guild.voice_client
+        state = self.states.get(ctx.guild.id)
+        if ((existing and (existing.is_playing() or existing.is_paused()))
+                or (state and state.queue)):
+            return await ctx.send("Stop existing playback before running the voice test.", ephemeral=True)
         vc = await self.ensure_voice_connection(ctx)
         if not vc:
             return
+        if not discord.opus.is_loaded() and not initialize_opus():
+            return await ctx.send("Voice test failed: Opus is unavailable.", ephemeral=True)
+        if vc.is_playing() or vc.is_paused() or (state and state.queue):
+            return await ctx.send("Stop existing playback before running the voice test.", ephemeral=True)
 
-        if not discord.opus.is_loaded():
-            initialize_opus()
+        if not await wait_voice_encryption(vc):
+            version, ready = voice_encryption_status(vc)
+            print(f"[MUSIC TEST {ctx.guild.id}] DAVE version={version} ready={ready}")
+            return await ctx.send("Discord voice encryption did not become ready. Rejoin the voice channel and retry.", ephemeral=True)
+        tone = DiagnosticTone()
+        finished = asyncio.get_running_loop().create_future()
+        loop = asyncio.get_running_loop()
+        initial_sequence = getattr(vc, "sequence", None)
 
-        opus_status = discord.opus.is_loaded()
-        msg = await ctx.send(
-            f"🔍 **Audio Pipeline Telemetry:**\n"
-            f"• **FFmpeg Executable:** `{FFMPEG_EXECUTABLE}`\n"
-            f"• **Opus Loaded:** `{'✅ YES' if opus_status else '❌ NO (Voice will be silent)'}`\n"
-            f"• **Connection:** `{getattr(vc, 'endpoint', 'Connected')}`"
-        )
+        def after_test(err):
+            def complete():
+                if not finished.done():
+                    finished.set_result(type(err).__name__ if err else None)
+            loop.call_soon_threadsafe(complete)
 
-        test_url = "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3"
+        await ctx.send("Voice test: listen for a four-second test tone.", ephemeral=True)
         try:
-            raw_source = discord.FFmpegPCMAudio(test_url, executable=FFMPEG_EXECUTABLE, **FFMPEG_OPTIONS)
-            source = discord.PCMVolumeTransformer(raw_source, volume=0.8)
-
-            def after_test(err):
-                if err:
-                    print(f"[TESTAUDIO ERROR] {err}")
-
-            vc.stop()
-            vc.play(source, after=after_test)
-
-            await asyncio.sleep(2)
-            if vc.is_playing():
-                await ctx.send("🔊 **Streaming test audio:** Packets are transmitting to the gateway.")
-            else:
-                await ctx.send("⚠️ **Playback stopped immediately.** Check container logs for voice encryption errors.")
-        except Exception as e:
-            await msg.edit(content=f"❌ **Direct audio pipeline failed:** `{e}`")
+            vc.play(tone, after=after_test)
+            error = await asyncio.wait_for(finished, timeout=12)
+        except Exception as exc:
+            error = type(exc).__name__
+            if vc.source is tone:
+                vc.stop()
+        sequence = getattr(vc, "sequence", None)
+        attempts = ((sequence - initial_sequence) % 65536
+                    if isinstance(sequence, int) and isinstance(initial_sequence, int) else None)
+        packet_text = str(attempts) if attempts is not None else "unavailable"
+        version, ready = voice_encryption_status(vc)
+        print(f"[MUSIC TEST {ctx.guild.id}] frames={tone.frame_count} sequence_delta={packet_text} "
+              f"error={error or 'none'} connected={vc.is_connected()} DAVE={version} ready={ready} "
+              f"mode={getattr(vc, 'mode', 'unknown')}")
+        await ctx.send(
+            f"**Voice test results**\nPCM frames: {tone.frame_count}/{tone.total_frames}\n"
+            f"Voice sequence advances: {packet_text} (not confirmed delivery)\n"
+            f"Connected: {vc.is_connected()} • Opus: {discord.opus.is_loaded()}\n"
+            f"DAVE version: {version} • Ready: {ready}\n"
+            f"Error: {error or 'none'}\nDid you hear the tone?",
+            ephemeral=True)
 
     @app_commands.command(name="play", description="Play a track or add it to the AtomMusic player queue.")
     @app_commands.describe(query="Song title, artist name, or direct URL")
     async def slash_play(self, interaction: discord.Interaction, query: str):
+        await interaction.response.defer(ephemeral=True)
         vc = await self.ensure_voice_connection(interaction)
         if not vc:
             return
 
-        await interaction.response.defer(ephemeral=True)
         state = self.get_music_state(interaction.guild)
         state.voice_client = vc
         state.text_channel = interaction.channel
