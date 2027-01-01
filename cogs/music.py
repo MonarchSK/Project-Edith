@@ -486,6 +486,7 @@ class Music(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.states: dict[int, GuildMusicState] = {}
+        self.voice_test_times: dict[int, float] = {}
         self.persistent_view = MusicPlayerControllerView()
 
     async def cog_load(self):
@@ -542,9 +543,18 @@ class Music(commands.Cog):
 
     @commands.hybrid_command(name="testaudio", description="Test Discord voice using a four-second local tone.")
     @commands.guild_only()
-    @commands.cooldown(1, 15, commands.BucketType.guild)
     async def test_audio(self, ctx: commands.Context):
         """Tests PCM/Opus/voice independently of FFmpeg and external music sites."""
+        await self.run_audio_test(ctx)
+
+    async def run_audio_test(self, ctx: commands.Context):
+        if not ctx.guild:
+            return await ctx.send("Join a server voice channel to test audio.", ephemeral=True)
+        print(f"[MUSIC TEST REQUEST {ctx.guild.id}]")
+        now = time.monotonic()
+        if now - self.voice_test_times.get(ctx.guild.id, -60) < 15:
+            return await ctx.send("Please wait 15 seconds between voice tests.", ephemeral=True)
+        self.voice_test_times[ctx.guild.id] = now
         await ctx.defer(ephemeral=True)
         existing = ctx.guild.voice_client
         state = self.states.get(ctx.guild.id)
@@ -599,8 +609,11 @@ class Music(commands.Cog):
             ephemeral=True)
 
     @app_commands.command(name="play", description="Play a track or add it to the AtomMusic player queue.")
-    @app_commands.describe(query="Song title, artist name, or direct URL")
+    @app_commands.describe(query="Song title, artist name, direct URL, or testaudio for voice diagnostics")
     async def slash_play(self, interaction: discord.Interaction, query: str):
+        if query.strip().casefold() == "testaudio":
+            ctx = await commands.Context.from_interaction(interaction)
+            return await self.run_audio_test(ctx)
         await interaction.response.defer(ephemeral=True)
         vc = await self.ensure_voice_connection(interaction)
         if not vc:
@@ -633,7 +646,9 @@ class Music(commands.Cog):
 
     @commands.command(name="play", aliases=["p"])
     async def prefix_play(self, ctx: commands.Context, *, query: str):
-        """Play a track: .play Alan Walker Faded"""
+        """Play a track, or use .play testaudio to test voice."""
+        if query.strip().casefold() == "testaudio":
+            return await self.run_audio_test(ctx)
         vc = await self.ensure_voice_connection(ctx)
         if not vc:
             return

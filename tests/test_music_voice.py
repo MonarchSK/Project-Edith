@@ -1,9 +1,9 @@
 import struct
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, AsyncMock, patch
 import discord
-from cogs.music import DiagnosticTone, MeteredPCM, voice_blocker, wait_voice_encryption
+from cogs.music import DiagnosticTone, MeteredPCM, voice_blocker, wait_voice_encryption, Music
 
 class VoiceTests(unittest.IsolatedAsyncioTestCase):
     def test_tone_is_finite_non_silent_discord_pcm(self):
@@ -43,3 +43,14 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         vc._connection.dave_protocol_version=0
         vc._connection.can_encrypt=False
         self.assertTrue(await wait_voice_encryption(vc,timeout=0))
+
+    async def test_existing_play_commands_route_exact_diagnostic_query(self):
+        cog=Music(MagicMock())
+        cog.run_audio_test=AsyncMock()
+        context=MagicMock()
+        interaction=MagicMock()
+        with patch("discord.ext.commands.Context.from_interaction",new=AsyncMock(return_value=context)) as convert:
+            await cog.slash_play.callback(cog,interaction," TestAudio ")
+            convert.assert_awaited_once_with(interaction)
+        await cog.prefix_play.callback(cog,context,query="testaudio")
+        self.assertEqual(cog.run_audio_test.await_count,2)
