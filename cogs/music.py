@@ -10,7 +10,8 @@ import math
 import struct
 from importlib.metadata import version, PackageNotFoundError
 import re
-from urllib.parse import quote, urlencode
+import json
+from urllib.parse import quote, urlencode, urlsplit
 from typing import Optional, Union
 from core.routing import dedicated_backup_guild, is_backup_channel
 from core.presentation import styled_embed
@@ -19,6 +20,7 @@ from discord import app_commands
 from discord.ext import commands
 import yt_dlp
 import imageio_ffmpeg
+import aiohttp
 
 
 def initialize_opus():
@@ -221,6 +223,61 @@ def music_directory_links(query):
     }
 
 
+DIRECTORY_PROVIDERS = ("Auto", "YouTube", "YouTube Music", "Spotify", "Apple Music",
+                       "SoundCloud", "Bandcamp", "Deezer", "MusicBrainz")
+VERSION_WORDS = {"slowed", "sped", "speedup", "reverb", "nightcore", "remix",
+                 "karaoke", "instrumental", "cover", "live"}
+
+
+def catalog_recommendation(query, results):
+    """Rank metadata matches without fetching previews or audio."""
+    def words(s):
+        return set(re.findall(r"\w+", s.casefold()))
+    requested = words(query)
+    if not requested:
+        return None
+    candidates = []
+    for item in results:
+        if not isinstance(item, dict) or item.get("kind") != "song":
+            continue
+        title, artist, url = (item.get(k) for k in ("trackName", "artistName", "trackViewUrl"))
+        if not all(isinstance(v, str) and v for v in (title, artist, url)) or len(url) > 512:
+            continue
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme != "https" or parsed.netloc not in ("music.apple.com", "itunes.apple.com"):
+                continue
+        except ValueError:
+            continue
+        title_words, artist_words = words(title), words(artist)
+        if (title_words & VERSION_WORDS) - requested:
+            continue
+        coverage = len(requested & (title_words | artist_words)) / len(requested)
+        if coverage < 0.8 or not requested & title_words:
+            continue
+        score = (coverage, len(requested & artist_words), len(requested & title_words),
+                 -len(title_words - requested))
+        candidates.append((score, {"title": title[:120], "artist": artist[:120], "url": url}))
+    return max(candidates, key=lambda candidate: candidate[0])[1] if candidates else None
+
+
+async def fetch_catalog_metadata(query):
+    """A bounded request to Apple's public search metadata API; no media requests."""
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as session:
+        async with session.get("https://itunes.apple.com/search",
+            params={"term": query, "media": "music", "entity": "song", "limit": 12, "country": "US"},
+            allow_redirects=False) as response:
+            response.raise_for_status()
+            chunks = bytearray()
+            async for chunk in response.content.iter_chunked(16384):
+                chunks.extend(chunk)
+                if len(chunks) > 262144:
+                    raise ValueError("Catalog response too large")
+            data = json.loads(chunks)
+            results = data.get("results", []) if isinstance(data, dict) else []
+            return catalog_recommendation(query, results if isinstance(results, list) else [])
+
+
 def extract_track(query):
     """Resolve a single result without downloading media."""
     with yt_dlp.YoutubeDL(dict(YTDL_OPTIONS)) as ydl:
@@ -382,18 +439,28 @@ class MusicPlayerControllerView(discord.ui.View):
 
 def music_control_embed():
     return styled_embed(title="EDITH // MUSIC CONTROL",
-        description="Join voice, then choose an action. Use **Play** to queue authorized audio or **Find music** to discover official releases.",
+        description="Join voice, then choose an action. **Play** queues authorized audio. **Find music** automatically recommends an official release; provider selection is optional.",
         section="Music")
 
 
-def directory_payload(query):
+def directory_payload(query, provider="Auto", recommendation=None):
     links = music_directory_links(query)
+    if provider not in DIRECTORY_PROVIDERS:
+        raise ValueError("Choose Auto or a supported music provider.")
     view = discord.ui.View(timeout=180)
-    for index, (label, url) in enumerate(links.items()):
-        view.add_item(discord.ui.Button(label=label, url=url, row=index // 4))
+    if provider == "Auto" and recommendation:
+        title = discord.utils.escape_markdown(recommendation["title"])
+        artist = discord.utils.escape_markdown(recommendation["artist"])
+        description = f"**{title}** — {artist}\nRecommended catalog match • Apple Music"
+        label, url = "Open recommended release", recommendation["url"]
+    else:
+        chosen = "YouTube Music" if provider == "Auto" else provider
+        label, url = f"Open {chosen}", links[chosen]
+        description = f"**{discord.utils.escape_markdown(' '.join(query.split()))}**\n"
+        description += ("No confident catalog match; automatic search on " if provider == "Auto" else "Selected provider: ") + chosen
+    view.add_item(discord.ui.Button(label=label, url=url))
     embed = styled_embed(title="EDITH // Music Directory",
-        description=f"**{discord.utils.escape_markdown(' '.join(query.split()))}**\n"
-                    "Choose a service to find the original release. Opens official search; does not queue audio.",
+        description=description + "\nOpens official results; does not queue audio.",
         section="Music")
     return dict(embed=embed, view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
@@ -420,20 +487,28 @@ class MusicSearchModal(discord.ui.Modal):
     def __init__(self, cog, directory=False):
         super().__init__(title="Find music" if directory else "Play authorized audio", timeout=180)
         self.cog, self.directory = cog, directory
-        self.query = discord.ui.TextInput(label="Track title and artist" if directory else "Authorized audio title or URL",
+        self.query = discord.ui.TextInput(
             placeholder="Title — artist" if directory else "Audio you have permission to play",
             max_length=200)
-        self.add_item(self.query)
+        self.add_item(discord.ui.Label(text="Track title and artist" if directory else "Authorized audio title or URL", component=self.query))
+        if directory:
+            self.provider = discord.ui.Select(placeholder="Auto (recommended)", min_values=0,
+                max_values=1, required=False, options=[
+                    discord.SelectOption(label=name, value=name) for name in DIRECTORY_PROVIDERS])
+            self.add_item(discord.ui.Label(text="Music provider (optional)", component=self.provider))
 
     async def on_submit(self, interaction):
         if not await self.cog.panel_allowed(interaction, voice=not self.directory):
             return
         if self.directory:
+            await interaction.response.defer(ephemeral=True, thinking=True)
             try:
-                payload = directory_payload(str(self.query.value))
+                payload = await self.cog.smart_directory(str(self.query.value),
+                    self.provider.values[0] if self.provider.values else "Auto",
+                    interaction.guild.id)
             except ValueError as exc:
-                return await interaction.response.send_message(str(exc), ephemeral=True)
-            return await interaction.response.send_message(**payload)
+                return await interaction.followup.send(str(exc), ephemeral=True)
+            return await interaction.followup.send(**payload)
         if str(self.query.value).strip().casefold() == "testaudio":
             return await self.cog.run_audio_test(MusicPanelContext(interaction))
         await self.cog.slash_play.callback(self.cog, interaction, str(self.query.value))
@@ -623,6 +698,8 @@ class Music(commands.Cog):
         self.states: dict[int, GuildMusicState] = {}
         self.voice_test_times: dict[int, float] = {}
         self.search_cache = collections.OrderedDict()
+        self.catalog_cache = collections.OrderedDict()
+        self.catalog_next_request = 0.0
         self.music_channel_locks = collections.defaultdict(asyncio.Lock)
         self.persistent_view = MusicPlayerControllerView()
         self.control_view = MusicControlView(self)
@@ -632,14 +709,42 @@ class Music(commands.Cog):
         self.bot.add_view(self.control_view)
 
     @commands.hybrid_command(name="musicsearch", description="Find official recordings across music directories.")
-    @app_commands.describe(query="Track title and artist")
-    async def music_search(self, ctx: commands.Context, *, query: str):
+    @app_commands.describe(query="Track title and artist", provider="Optional search provider; Auto by default")
+    @app_commands.choices(provider=[app_commands.Choice(name=name, value=name) for name in DIRECTORY_PROVIDERS])
+    async def music_search(self, ctx: commands.Context, *, query: str, provider: str = "Auto"):
         """Open official service search results; does not start playback."""
+        await ctx.defer(ephemeral=True)
         try:
-            payload = directory_payload(query)
+            payload = await self.smart_directory(query, provider, ctx.guild.id if ctx.guild else None)
         except ValueError as exc:
             return await ctx.send(str(exc), ephemeral=True)
         await ctx.send(**payload)
+
+    async def smart_directory(self, query, provider="Auto", guild_id=None):
+        query = " ".join(query.split())
+        music_directory_links(query)  # validate before any external metadata request
+        if provider not in DIRECTORY_PROVIDERS:
+            raise ValueError("Choose Auto or a supported music provider.")
+        recommendation = None
+        if provider == "Auto" and not re.search(r"https?://", query, re.I):
+            key = (guild_id, query.casefold())
+            now = time.monotonic()
+            cached = self.catalog_cache.get(key)
+            if cached and cached[0] > now:
+                recommendation = cached[1]
+                self.catalog_cache.move_to_end(key)
+            elif now >= self.catalog_next_request:
+                # Apple's documented approximate 20 requests/minute limit.
+                self.catalog_next_request = now + 3.2
+                try:
+                    recommendation = await fetch_catalog_metadata(query)
+                except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+                    recommendation = None
+                self.catalog_cache[key] = (time.monotonic() + 120, recommendation)
+                self.catalog_cache.move_to_end(key)
+                while len(self.catalog_cache) > 128:
+                    self.catalog_cache.popitem(last=False)
+        return directory_payload(query, provider, recommendation)
 
     async def panel_allowed(self, interaction, *, voice=False):
         guild, member = interaction.guild, interaction.user

@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, AsyncMock, patch
 import discord
-from cogs.music import DiagnosticTone, MeteredPCM, voice_blocker, wait_voice_encryption, Music, Song, stream_needs_refresh, extract_track, lookup_track, music_directory_links, MusicSearchModal, MusicPanelContext
+from cogs.music import DiagnosticTone, MeteredPCM, voice_blocker, wait_voice_encryption, Music, Song, stream_needs_refresh, extract_track, lookup_track, music_directory_links, MusicSearchModal, MusicPanelContext, catalog_recommendation
 from urllib.parse import urlparse, parse_qs, unquote
 import asyncio
 import time
@@ -79,14 +79,48 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         cog = Music(MagicMock())
         ctx = MagicMock()
         ctx.send = AsyncMock()
-        with patch("cogs.music.lookup_track", new=AsyncMock()) as lookup:
+        ctx.defer = AsyncMock()
+        with patch("cogs.music.lookup_track", new=AsyncMock()) as lookup, patch(
+                "cogs.music.fetch_catalog_metadata", new=AsyncMock(return_value=None)) as catalog:
             await cog.music_search.callback(cog, ctx, query="Artist track")
             lookup.assert_not_awaited()
+            catalog.assert_awaited_once_with("Artist track")
         args = ctx.send.await_args.kwargs
         self.assertTrue(args["ephemeral"])
-        self.assertEqual(len(args["view"].children), 8)
+        self.assertEqual(len(args["view"].children), 1)
         self.assertTrue(all(item.style is discord.ButtonStyle.link for item in args["view"].children))
         self.assertIn("does not queue audio", args["embed"].description)
+        self.assertEqual(args["view"].children[0].label, "Open YouTube Music")
+
+    def test_catalog_prefers_original_and_rejects_untrusted_links(self):
+        def track(title, artist, url="https://music.apple.com/us/album/test"):
+            return {"kind": "song", "trackName": title, "artistName": artist, "trackViewUrl": url,
+                    "previewUrl": "https://example.invalid/never-use"}
+        rows = [track("Test Track (Slowed)", "Artist"), track("Test Track", "Wrong"),
+                track("Test Track", "Artist", "https://music.apple.com.example.invalid/test"),
+                track("Test Track", "Artist")]
+        match = catalog_recommendation("Test Track Artist", rows)
+        self.assertEqual(match, {"title": "Test Track", "artist": "Artist",
+                                  "url": "https://music.apple.com/us/album/test"})
+        self.assertIsNone(catalog_recommendation("Test Track Artist", rows[:3]))
+        self.assertEqual(catalog_recommendation("Test Track Slowed Artist", rows)["title"], "Test Track (Slowed)")
+
+    async def test_automatic_recommendation_cache_and_explicit_provider(self):
+        cog=Music(MagicMock())
+        recommendation={"title":"Test","artist":"Artist","url":"https://music.apple.com/us/album/test"}
+        with patch("cogs.music.fetch_catalog_metadata", new=AsyncMock(return_value=recommendation)) as fetch:
+            first=await cog.smart_directory("Test Artist",guild_id=1)
+            second=await cog.smart_directory("Test Artist",guild_id=1)
+            explicit=await cog.smart_directory("Test Artist",provider="Spotify",guild_id=1)
+            self.assertEqual(fetch.await_count,1)
+            self.assertEqual(first["view"].children[0].url,recommendation["url"])
+            self.assertEqual(second["view"].children[0].url,recommendation["url"])
+            self.assertEqual(explicit["view"].children[0].label,"Open Spotify")
+            other=await cog.smart_directory("Test Artist",guild_id=2)
+            self.assertEqual(other["view"].children[0].label,"Open YouTube Music")
+        modal=MusicSearchModal(cog,directory=True)
+        self.assertFalse(modal.provider.required)
+        self.assertEqual(modal.provider.min_values,0)
 
     async def test_search_cache_is_guild_isolated_and_preserves_requester_and_age(self):
         cog = Music(SimpleNamespace(loop=asyncio.get_running_loop()))
