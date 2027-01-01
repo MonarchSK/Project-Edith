@@ -11,6 +11,7 @@ import struct
 from importlib.metadata import version, PackageNotFoundError
 import re
 import json
+from pathlib import PurePath
 from urllib.parse import quote, urlencode, urlsplit
 from typing import Optional, Union
 from core.routing import dedicated_backup_guild, is_backup_channel
@@ -313,6 +314,7 @@ class Song:
         self.thumbnail = data.get('thumbnail', None)
         self.uploader = data.get('uploader', 'SoundCloud / Artist')
         self.extracted_at = time.time()
+        self.attachment_ref = data.get("attachment_ref")
 
     @classmethod
     async def from_query(cls, query: str, requester: discord.Member, loop=None):
@@ -325,7 +327,7 @@ class Song:
 
     def format_duration(self) -> str:
         if not self.duration:
-            return "🔴 Live / Stream"
+            return "Audio file" if self.attachment_ref else "🔴 Live / Stream"
         mins, secs = divmod(int(self.duration), 60)
         hours, mins = divmod(mins, 60)
         if hours > 0:
@@ -353,14 +355,14 @@ class MusicPlayerControllerView(discord.ui.View):
                 await interaction.message.delete()
             except Exception:
                 pass
-            await interaction.response.send_message("⏹️ This audio session has ended.", ephemeral=True)
+            await music_reply(interaction, "⏹️ This audio session has ended.", ephemeral=True)
             return False
 
         if interaction.user.guild_permissions.administrator:
             return True
 
         if not interaction.user.voice or interaction.user.voice.channel != vc.channel:
-            await interaction.response.send_message(
+            await music_reply(interaction, 
                 f"⛔ You must be in {vc.channel.mention} to use the player controls.",
                 ephemeral=True
             )
@@ -371,7 +373,7 @@ class MusicPlayerControllerView(discord.ui.View):
     async def btn_prev(self, interaction: discord.Interaction, button: discord.ui.Button):
         state = self._resolve_state(interaction)
         if not state or not state.history:
-            await interaction.response.send_message("❌ No previously played track in history.", ephemeral=True)
+            await music_reply(interaction, "❌ No previously played track in history.", ephemeral=True)
             return
 
         prev_song = state.history.pop()
@@ -380,47 +382,47 @@ class MusicPlayerControllerView(discord.ui.View):
         state.queue.appendleft(prev_song)
         if state.voice_client:
             state.voice_client.stop()
-        await interaction.response.send_message("⏮️ Returning to previous track.", ephemeral=True)
+        await music_reply(interaction, "⏮️ Returning to previous track.", ephemeral=True)
 
     @discord.ui.button(emoji="⏯️", style=discord.ButtonStyle.primary, custom_id="btn_music_pause_resume")
     async def btn_pause_resume(self, interaction: discord.Interaction, button: discord.ui.Button):
         state = self._resolve_state(interaction)
         if not state or not state.voice_client:
-            await interaction.response.send_message("❌ Bot is not connected to a voice channel.", ephemeral=True)
+            await music_reply(interaction, "❌ Bot is not connected to a voice channel.", ephemeral=True)
             return
 
         vc = state.voice_client
         if vc.is_playing():
             vc.pause()
-            await interaction.response.send_message("⏸️ Playback paused.", ephemeral=True)
+            await music_reply(interaction, "⏸️ Playback paused.", ephemeral=True)
         elif vc.is_paused():
             vc.resume()
-            await interaction.response.send_message("▶️ Playback resumed.", ephemeral=True)
+            await music_reply(interaction, "▶️ Playback resumed.", ephemeral=True)
         else:
-            await interaction.response.send_message("❌ Nothing is currently playing.", ephemeral=True)
+            await music_reply(interaction, "❌ Nothing is currently playing.", ephemeral=True)
 
     @discord.ui.button(emoji="⏭️", style=discord.ButtonStyle.secondary, custom_id="btn_music_skip")
     async def btn_skip(self, interaction: discord.Interaction, button: discord.ui.Button):
         state = self._resolve_state(interaction)
         if not state or not state.voice_client or not (state.voice_client.is_playing() or state.voice_client.is_paused()):
-            await interaction.response.send_message("❌ Nothing to skip.", ephemeral=True)
+            await music_reply(interaction, "❌ Nothing to skip.", ephemeral=True)
             return
 
         state.voice_client.stop()
-        await interaction.response.send_message("⏭️ Skipped current track.", ephemeral=True)
+        await music_reply(interaction, "⏭️ Skipped current track.", ephemeral=True)
 
     @discord.ui.button(emoji="🔀", style=discord.ButtonStyle.secondary, custom_id="btn_music_shuffle")
     async def btn_shuffle(self, interaction: discord.Interaction, button: discord.ui.Button):
         state = self._resolve_state(interaction)
         if not state or len(state.queue) < 2:
-            await interaction.response.send_message("❌ Need at least 2 tracks in queue to shuffle.", ephemeral=True)
+            await music_reply(interaction, "❌ Need at least 2 tracks in queue to shuffle.", ephemeral=True)
             return
 
         queue_list = list(state.queue)
         random.shuffle(queue_list)
         state.queue = collections.deque(queue_list)
         await state.update_controller_ui()
-        await interaction.response.send_message("🔀 Queue shuffled randomly.", ephemeral=True)
+        await music_reply(interaction, "🔀 Queue shuffled randomly.", ephemeral=True)
 
     @discord.ui.button(emoji="⏹️", style=discord.ButtonStyle.danger, custom_id="btn_music_stop")
     async def btn_stop(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -434,12 +436,96 @@ class MusicPlayerControllerView(discord.ui.View):
                     await state.current_message.delete()
                 except Exception:
                     pass
-        await interaction.response.send_message("⏹️ Playback stopped and disconnected.", ephemeral=True)
+        await music_reply(interaction, "⏹️ Playback stopped and disconnected.", ephemeral=True)
+
+
+def close_reply_view(owner_id, view=None):
+    """A private reply can be cleared without affecting the permanent panel."""
+    view = view or discord.ui.View(timeout=840)
+    view.timeout = 840
+    button = discord.ui.Button(label="Close", style=discord.ButtonStyle.secondary, emoji="✖️")
+    async def close(interaction):
+        if (interaction.user.id != owner_id or not interaction.message
+                or not interaction.message.flags.ephemeral):
+            return await interaction.response.send_message("Only the requester can close this private reply.", ephemeral=True)
+        await interaction.response.edit_message(content="Closed.", embeds=[], view=None)
+        try:
+            await interaction.delete_original_response()
+        except discord.HTTPException:
+            pass  # The reply has already been cleared; client deletion may be unavailable.
+    button.callback = close
+    view.add_item(button)
+    return view
+
+
+async def music_reply(interaction, content=None, **kwargs):
+    kwargs["ephemeral"] = True
+    kwargs["view"] = close_reply_view(interaction.user.id, kwargs.get("view"))
+    kwargs.setdefault("allowed_mentions", discord.AllowedMentions.none())
+    if interaction.response.is_done():
+        return await interaction.followup.send(content, **kwargs)
+    return await interaction.response.send_message(content, **kwargs)
+
+
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".opus", ".flac", ".m4a", ".aac"}
+
+
+def uploaded_audio(attachment):
+    """Accept only Discord-hosted audio attachments from actual messages."""
+    try:
+        parsed = urlsplit(attachment.url)
+        return (parsed.scheme == "https" and parsed.netloc in ("cdn.discordapp.com", "media.discordapp.net")
+                and parsed.path.startswith("/attachments/")
+                and PurePath(attachment.filename).suffix.lower() in AUDIO_EXTENSIONS
+                and 0 < attachment.size <= 25 * 1024 * 1024)
+    except (AttributeError, ValueError, TypeError):
+        return False
+
+
+async def find_uploaded_song(channel, requester, query):
+    """Search only recent uploads in the invoking music chat, not other channels."""
+    words = set(re.findall(r"\w+", query.casefold()))
+    if not words:
+        raise ValueError("Enter the title of an uploaded audio file.")
+    if not channel.permissions_for(requester).read_message_history:
+        raise ValueError("You need access to the music chat history.")
+    matches = []
+    async for message in channel.history(limit=100):
+        if message.author.bot:
+            continue
+        for attachment in message.attachments:
+            if not uploaded_audio(attachment):
+                continue
+            title = PurePath(attachment.filename).stem
+            tokens = set(re.findall(r"\w+", title.casefold().replace("_", " ")))
+            if not words.issubset(tokens) or ((tokens & VERSION_WORDS) - words):
+                continue
+            matches.append((len(tokens - words), message, attachment, title))
+    if not matches:
+        return None
+    _, message, attachment, title = min(matches, key=lambda item: item[0])
+    return Song({"title": title[:120], "url": attachment.url, "webpage_url": message.jump_url,
+                 "uploader": "Discord upload", "attachment_ref": (channel.id, message.id, attachment.id)}, requester)
+
+
+async def refresh_uploaded_song(guild, song, voice_channel):
+    channel_id, message_id, attachment_id = song.attachment_ref
+    channel = guild.get_channel(channel_id)
+    if (not channel or channel.guild.id != guild.id or is_backup_channel(channel)
+            or (isinstance(channel, discord.VoiceChannel) and channel != voice_channel)
+            or not channel.permissions_for(song.requester).view_channel
+            or not channel.permissions_for(song.requester).read_message_history):
+        raise ValueError("Uploaded audio is no longer accessible.")
+    message = await channel.fetch_message(message_id)
+    attachment = next((item for item in message.attachments if item.id == attachment_id and uploaded_audio(item)), None)
+    if not attachment or message.author.bot:
+        raise ValueError("Uploaded audio was removed.")
+    return attachment.url
 
 
 def music_control_embed():
     return styled_embed(title="EDITH // MUSIC CONTROL",
-        description="Join voice, then choose an action. **Play** queues authorized audio. **Find music** automatically recommends an official release; provider selection is optional.",
+        description="**Play** queues authorized audio. **Find music** finds and plays audio uploaded in this chat. **Directories** searches official releases.",
         section="Music")
 
 
@@ -477,20 +563,17 @@ class MusicPanelContext:
 
     async def send(self, content, **kwargs):
         kwargs.pop("delete_after", None)
-        kwargs["ephemeral"] = True
-        if self.interaction.response.is_done():
-            return await self.interaction.followup.send(content, **kwargs)
-        return await self.interaction.response.send_message(content, **kwargs)
+        return await music_reply(self.interaction, content, **kwargs)
 
 
 class MusicSearchModal(discord.ui.Modal):
-    def __init__(self, cog, directory=False):
-        super().__init__(title="Find music" if directory else "Play authorized audio", timeout=180)
-        self.cog, self.directory = cog, directory
+    def __init__(self, cog, directory=False, library=False):
+        super().__init__(title="Music directories" if directory else "Find & play" if library else "Play authorized audio", timeout=180)
+        self.cog, self.directory, self.library = cog, directory, library
         self.query = discord.ui.TextInput(
-            placeholder="Title — artist" if directory else "Audio you have permission to play",
+            placeholder="Title — artist" if directory or library else "Audio you have permission to play",
             max_length=200)
-        self.add_item(discord.ui.Label(text="Track title and artist" if directory else "Authorized audio title or URL", component=self.query))
+        self.add_item(discord.ui.Label(text="Uploaded file title" if library else "Track title and artist" if directory else "Authorized audio title or URL", component=self.query))
         if directory:
             self.provider = discord.ui.Select(placeholder="Auto (recommended)", min_values=0,
                 max_values=1, required=False, options=[
@@ -507,8 +590,10 @@ class MusicSearchModal(discord.ui.Modal):
                     self.provider.values[0] if self.provider.values else "Auto",
                     interaction.guild.id)
             except ValueError as exc:
-                return await interaction.followup.send(str(exc), ephemeral=True)
-            return await interaction.followup.send(**payload)
+                return await music_reply(interaction, str(exc))
+            return await music_reply(interaction, **payload)
+        if self.library:
+            return await self.cog.play_uploaded(interaction, str(self.query.value))
         if str(self.query.value).strip().casefold() == "testaudio":
             return await self.cog.run_audio_test(MusicPanelContext(interaction))
         await self.cog.slash_play.callback(self.cog, interaction, str(self.query.value))
@@ -530,6 +615,7 @@ class MusicControlView(discord.ui.View):
             ("shuffle", "Shuffle", "🔀", discord.ButtonStyle.secondary, 1),
             ("stop", "Stop", "⏹️", discord.ButtonStyle.danger, 2),
             ("test", "Test audio", "🎚️", discord.ButtonStyle.secondary, 2),
+            ("directories", "Directories", "🌐", discord.ButtonStyle.secondary, 2),
         ]
         for action, label, emoji, style, row in controls:
             button = discord.ui.Button(label=label, emoji=emoji, style=style,
@@ -578,7 +664,16 @@ class GuildMusicState:
             self.current_song = self.queue.popleft()
 
             stream_url = self.current_song.stream_url
-            if stream_needs_refresh(self.current_song):
+            if self.current_song.attachment_ref:
+                try:
+                    stream_url = await refresh_uploaded_song(self.guild, self.current_song, self.voice_client.channel)
+                    self.current_song.stream_url = stream_url
+                except Exception as exc:
+                    print(f"[MUSIC UPLOAD {self.guild.id}] unavailable: {type(exc).__name__}")
+                    if self.text_channel:
+                        await self.text_channel.send("The uploaded audio is no longer accessible.")
+                    continue
+            elif stream_needs_refresh(self.current_song):
                 try:
                     print(f"[MUSIC STREAM {self.guild.id}] refreshing stream")
                     refreshed = await lookup_track(self.current_song.webpage_url, self.bot.loop)
@@ -661,7 +756,7 @@ class GuildMusicState:
         if self.current_song.thumbnail:
             embed.set_thumbnail(url=self.current_song.thumbnail)
 
-        embed.add_field(name="Source / Platform", value="`SoundCloud / Direct`", inline=True)
+        embed.add_field(name="Source / Platform", value="`Discord upload`" if self.current_song.attachment_ref else "`SoundCloud / Direct`", inline=True)
         embed.add_field(name="Duration", value=f"`{self.current_song.format_duration()}`", inline=True)
         embed.add_field(name="Requested By", value=self.current_song.requester.mention, inline=True)
 
@@ -718,6 +813,8 @@ class Music(commands.Cog):
             payload = await self.smart_directory(query, provider, ctx.guild.id if ctx.guild else None)
         except ValueError as exc:
             return await ctx.send(str(exc), ephemeral=True)
+        if ctx.interaction:
+            payload["view"] = close_reply_view(ctx.author.id, payload["view"])
         await ctx.send(**payload)
 
     async def smart_directory(self, query, provider="Auto", guild_id=None):
@@ -752,22 +849,22 @@ class Music(commands.Cog):
         if (not guild or not isinstance(member, discord.Member) or member.bot or member.pending
                 or member.guild.id != guild.id or dedicated_backup_guild(guild.id)
                 or is_backup_channel(channel) or not channel or not channel.permissions_for(member).view_channel):
-            await interaction.response.send_message("Music controls are unavailable here.", ephemeral=True)
+            await music_reply(interaction, "Music controls are unavailable here.")
             return False
         if voice:
             member_channel = member.voice.channel if member.voice else None
             vc = guild.voice_client
             if (not member_channel or (isinstance(channel, discord.VoiceChannel) and member_channel != channel)
                     or (vc and vc.is_connected() and vc.channel != member_channel)):
-                await interaction.response.send_message("Join EDITH's music voice channel first.", ephemeral=True)
+                await music_reply(interaction, "Join EDITH's music voice channel first.")
                 return False
         return True
 
     async def panel_action(self, interaction, action):
-        if not await self.panel_allowed(interaction, voice=action != "find"):
+        if not await self.panel_allowed(interaction, voice=action != "directories"):
             return
-        if action in ("play", "find"):
-            return await interaction.response.send_modal(MusicSearchModal(self, directory=action == "find"))
+        if action in ("play", "find", "directories"):
+            return await interaction.response.send_modal(MusicSearchModal(self, directory=action == "directories", library=action == "find"))
         if action == "test":
             return await self.run_audio_test(MusicPanelContext(interaction))
         if action == "join":
@@ -777,13 +874,13 @@ class Music(commands.Cog):
                 state = self.get_music_state(interaction.guild)
                 state.voice_client = vc
                 state.text_channel = interaction.channel
-                await interaction.followup.send("Connected. Choose Play to add audio.", ephemeral=True)
+                await music_reply(interaction, "Connected. Choose Play or Find music.")
             return
         state = self.states.get(interaction.guild.id)
         vc = interaction.guild.voice_client
         if action == "queue":
             if not state or (not state.queue and not (vc and (vc.is_playing() or vc.is_paused()))):
-                return await interaction.response.send_message("Queue is empty.", ephemeral=True)
+                return await music_reply(interaction, "Queue is empty.")
             lines = []
             if state.current_song and vc and (vc.is_playing() or vc.is_paused()):
                 lines.append("**Now:** " + discord.utils.escape_markdown(state.current_song.title[:100]))
@@ -791,17 +888,35 @@ class Music(commands.Cog):
                          for i, song in enumerate(list(state.queue)[:10], 1))
             if len(state.queue) > 10:
                 lines.append(f"+ {len(state.queue)-10} more")
-            return await interaction.response.send_message(embed=styled_embed(
+            return await music_reply(interaction, embed=styled_embed(
                 title="EDITH // Queue", description="\n".join(lines), section="Music"),
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         if not state or not vc or not vc.is_connected() or state.voice_client is not vc:
-            return await interaction.response.send_message("No active player. Choose Play first.", ephemeral=True)
+            return await music_reply(interaction, "No active player. Choose Play first.")
         # Reuse the established playback controls after checking the member's voice channel.
         controller = MusicPlayerControllerView(state)
         callbacks = {"previous": controller.btn_prev, "pause": controller.btn_pause_resume,
                      "skip": controller.btn_skip, "shuffle": controller.btn_shuffle, "stop": controller.btn_stop}
         if action in callbacks:
             await callbacks[action].callback(interaction)
+
+    async def play_uploaded(self, interaction, query):
+        """Find a matching upload and enqueue it without sending a catalog link."""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            song = await asyncio.wait_for(find_uploaded_song(interaction.channel, interaction.user, query), timeout=12)
+        except (discord.HTTPException, asyncio.TimeoutError, ValueError):
+            return await music_reply(interaction, "Could not search the music chat. Check history access and try again.")
+        if not song:
+            return await music_reply(interaction, "No matching audio upload found. Upload an MP3, WAV, FLAC or other supported audio file you have permission to share in this chat, then try Find music again.")
+        vc = await self.ensure_voice_connection(interaction)
+        if not vc:
+            return
+        state = self.get_music_state(interaction.guild)
+        state.voice_client = vc
+        state.text_channel = interaction.channel
+        state.queue.append(song)
+        await music_reply(interaction, f"Queued **{discord.utils.escape_markdown(song.title)}** from the music chat.")
 
     async def resolve_song(self, guild_id, query, requester):
         """Short, bounded, guild-isolated cache of named searches only."""
@@ -1014,11 +1129,11 @@ class Music(commands.Cog):
         try:
             song = await self.resolve_song(interaction.guild.id, query, interaction.user)
         except asyncio.TimeoutError:
-            await interaction.followup.send("Search timed out. Try again shortly.", ephemeral=True)
+            await music_reply(interaction, "Search timed out. Try again shortly.")
             return
         except Exception as e:
             print(f"[MUSIC SEARCH {interaction.guild.id}] error={type(e).__name__}")
-            await interaction.followup.send("Could not resolve the track. Try a more specific title or valid link.", ephemeral=True)
+            await music_reply(interaction, "Could not resolve the track. Try a more specific title or valid link.")
             return
 
         state.queue.append(song)
@@ -1031,10 +1146,10 @@ class Music(commands.Cog):
             )
             if song.thumbnail:
                 embed.set_thumbnail(url=song.thumbnail)
-            await interaction.followup.send(embed=embed, ephemeral=True)
+            await music_reply(interaction, embed=embed)
             await state.update_controller_ui()
         else:
-            await interaction.followup.send(f"▶️ Loaded **{song.title}** into the audio controller.", ephemeral=True)
+            await music_reply(interaction, f"▶️ Loaded **{song.title}** into the audio controller.")
 
     @commands.command(name="play", aliases=["p"])
     async def prefix_play(self, ctx: commands.Context, *, query: str):

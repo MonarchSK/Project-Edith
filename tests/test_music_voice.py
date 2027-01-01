@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, AsyncMock, patch
 import discord
-from cogs.music import DiagnosticTone, MeteredPCM, voice_blocker, wait_voice_encryption, Music, Song, stream_needs_refresh, extract_track, lookup_track, music_directory_links, MusicSearchModal, MusicPanelContext, catalog_recommendation
+from cogs.music import DiagnosticTone, MeteredPCM, voice_blocker, wait_voice_encryption, Music, Song, stream_needs_refresh, extract_track, lookup_track, music_directory_links, MusicSearchModal, MusicPanelContext, catalog_recommendation, close_reply_view, find_uploaded_song
 from urllib.parse import urlparse, parse_qs, unquote
 import asyncio
 import time
@@ -15,17 +15,18 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_control_panel_persistent_and_modal_buttons_do_not_fetch_audio(self):
         cog = Music(MagicMock())
         self.assertTrue(cog.control_view.is_persistent())
-        self.assertEqual(len(cog.control_view.children), 10)
-        self.assertEqual(len({b.custom_id for b in cog.control_view.children}), 10)
+        self.assertEqual(len(cog.control_view.children), 11)
+        self.assertEqual(len({b.custom_id for b in cog.control_view.children}), 11)
         cog.panel_allowed = AsyncMock(return_value=True)
         interaction = MagicMock()
         interaction.response.send_modal = AsyncMock()
         with patch("cogs.music.lookup_track", new=AsyncMock()) as lookup:
-            for action in ("play", "find"):
+            for action in ("play", "find", "directories"):
                 await cog.panel_action(interaction, action)
                 modal = interaction.response.send_modal.await_args.args[0]
                 self.assertIsInstance(modal, MusicSearchModal)
-                self.assertEqual(modal.directory, action == "find")
+                self.assertEqual(modal.directory, action == "directories")
+                self.assertEqual(modal.library, action == "find")
             lookup.assert_not_awaited()
 
     async def test_idle_controls_never_delete_permanent_panel(self):
@@ -35,6 +36,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         interaction.guild.id = 77
         interaction.guild.voice_client = None
         interaction.response.send_message = AsyncMock()
+        interaction.response.is_done.return_value = False
         interaction.message.delete = AsyncMock()
         await cog.panel_action(interaction, "stop")
         interaction.response.send_message.assert_awaited_once()
@@ -53,8 +55,9 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         user.bot = user.pending = False
         user.voice = SimpleNamespace(channel=object())
         guild.voice_client = None
+        user.id = 10
         interaction = SimpleNamespace(guild=guild, user=user, channel=channel,
-                                      response=SimpleNamespace(send_message=AsyncMock()))
+                                      response=SimpleNamespace(send_message=AsyncMock(), is_done=lambda:False))
         self.assertFalse(await cog.panel_allowed(interaction, voice=True))
         self.assertTrue(await cog.panel_allowed(interaction, voice=False))
         user.voice.channel = channel
@@ -80,6 +83,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         ctx = MagicMock()
         ctx.send = AsyncMock()
         ctx.defer = AsyncMock()
+        ctx.interaction = None
         with patch("cogs.music.lookup_track", new=AsyncMock()) as lookup, patch(
                 "cogs.music.fetch_catalog_metadata", new=AsyncMock(return_value=None)) as catalog:
             await cog.music_search.callback(cog, ctx, query="Artist track")
@@ -121,6 +125,50 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         modal=MusicSearchModal(cog,directory=True)
         self.assertFalse(modal.provider.required)
         self.assertEqual(modal.provider.min_values,0)
+
+    async def test_close_clears_only_requesters_ephemeral_reply(self):
+        view=close_reply_view(7)
+        interaction=SimpleNamespace(user=SimpleNamespace(id=7),
+            message=SimpleNamespace(flags=SimpleNamespace(ephemeral=True)),
+            response=SimpleNamespace(edit_message=AsyncMock(),send_message=AsyncMock()),
+            delete_original_response=AsyncMock())
+        await view.children[0].callback(interaction)
+        interaction.response.edit_message.assert_awaited_once_with(content="Closed.",embeds=[],view=None)
+        interaction.delete_original_response.assert_awaited_once()
+        interaction.user.id=8
+        await view.children[0].callback(interaction)
+        interaction.response.send_message.assert_awaited_once()
+        self.assertEqual(interaction.delete_original_response.await_count,1)
+
+    async def test_find_uploaded_song_uses_only_matching_audio_attachments(self):
+        requester=object()
+        def attachment(filename, aid, url="https://cdn.discordapp.com/attachments/1/2/test.mp3"):
+            return SimpleNamespace(filename=filename,id=aid,url=url,size=1000)
+        message=SimpleNamespace(author=SimpleNamespace(bot=False),id=9,jump_url="https://discord.com/channels/7/1/9",
+            attachments=[attachment("Test Song Slowed.mp3",1),attachment("Test Song.mp3",2,"https://example.invalid/attachments/1/2/test.mp3"),attachment("Test Song.mp3",3)])
+        async def history(**kwargs):
+            yield message
+        channel=SimpleNamespace(id=1,history=history,permissions_for=lambda _:discord.Permissions(read_message_history=True))
+        song=await find_uploaded_song(channel,requester,"Test Song")
+        self.assertEqual(song.title,"Test Song")
+        self.assertEqual(song.attachment_ref,(1,9,3))
+        self.assertIsNone(await find_uploaded_song(channel,requester,"Unknown"))
+
+    async def test_find_play_queues_upload_without_external_extraction(self):
+        cog=Music(MagicMock())
+        interaction=MagicMock()
+        interaction.response.defer=AsyncMock()
+        interaction.response.is_done.return_value=True
+        interaction.followup.send=AsyncMock()
+        song=Song({"title":"Test","attachment_ref":(1,2,3)},interaction.user)
+        state=SimpleNamespace(queue=[])
+        cog.get_music_state=MagicMock(return_value=state)
+        cog.ensure_voice_connection=AsyncMock(return_value=object())
+        with patch("cogs.music.find_uploaded_song",new=AsyncMock(return_value=song)), patch("cogs.music.lookup_track",new=AsyncMock()) as lookup:
+            await cog.play_uploaded(interaction,"Test")
+            lookup.assert_not_awaited()
+        self.assertEqual(state.queue,[song])
+        self.assertIn("Queued",interaction.followup.send.await_args.args[0])
 
     async def test_search_cache_is_guild_isolated_and_preserves_requester_and_age(self):
         cog = Music(SimpleNamespace(loop=asyncio.get_running_loop()))
