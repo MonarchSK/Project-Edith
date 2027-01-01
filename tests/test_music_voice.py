@@ -6,11 +6,40 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, AsyncMock, patch
 import discord
-from cogs.music import DiagnosticTone, MeteredPCM, voice_blocker, wait_voice_encryption, Music, Song, stream_needs_refresh, extract_track, lookup_track
+from cogs.music import DiagnosticTone, MeteredPCM, voice_blocker, wait_voice_encryption, Music, Song, stream_needs_refresh, extract_track, lookup_track, music_directory_links
+from urllib.parse import urlparse, parse_qs, unquote
 import asyncio
 import time
 
 class VoiceTests(unittest.IsolatedAsyncioTestCase):
+    def test_music_directory_encodes_queries_and_uses_official_hosts(self):
+        query = "Artist & track #1 / original"
+        links = music_directory_links(query)
+        self.assertEqual(set(links), {"YouTube", "YouTube Music", "Spotify", "Apple Music", "SoundCloud", "Bandcamp", "Deezer", "MusicBrainz"})
+        self.assertEqual({urlparse(url).netloc for url in links.values()},
+                         {"www.youtube.com", "music.youtube.com", "open.spotify.com", "music.apple.com",
+                          "soundcloud.com", "bandcamp.com", "www.deezer.com", "musicbrainz.org"})
+        self.assertEqual(parse_qs(urlparse(links["YouTube"]).query)["search_query"], [query + " official audio"])
+        self.assertEqual(unquote(urlparse(links["Spotify"]).path.removeprefix("/search/")), query)
+        self.assertTrue(all(url.startswith("https://") and len(url) <= 512 for url in links.values()))
+        with self.assertRaises(ValueError):
+            music_directory_links("  ")
+        with self.assertRaises(ValueError):
+            music_directory_links("🎵" * 100)
+
+    async def test_music_search_sends_compact_link_only_panel(self):
+        cog = Music(MagicMock())
+        ctx = MagicMock()
+        ctx.send = AsyncMock()
+        with patch("cogs.music.lookup_track", new=AsyncMock()) as lookup:
+            await cog.music_search.callback(cog, ctx, query="Artist track")
+            lookup.assert_not_awaited()
+        args = ctx.send.await_args.kwargs
+        self.assertTrue(args["ephemeral"])
+        self.assertEqual(len(args["view"].children), 8)
+        self.assertTrue(all(item.style is discord.ButtonStyle.link for item in args["view"].children))
+        self.assertIn("does not queue audio", args["embed"].description)
+
     async def test_search_cache_is_guild_isolated_and_preserves_requester_and_age(self):
         cog = Music(SimpleNamespace(loop=asyncio.get_running_loop()))
         first, second = object(), object()

@@ -10,6 +10,7 @@ import math
 import struct
 from importlib.metadata import version, PackageNotFoundError
 import re
+from urllib.parse import quote, urlencode
 from typing import Optional, Union
 from core.routing import dedicated_backup_guild, is_backup_channel
 from core.presentation import styled_embed
@@ -198,6 +199,26 @@ SEARCH_CACHE_TTL = 60.0
 SEARCH_CACHE_LIMIT = 128
 STREAM_MAX_AGE = 600.0
 SEARCH_EXECUTOR = ThreadPoolExecutor(max_workers=3, thread_name_prefix="edith-search")
+
+
+def music_directory_links(query):
+    """Official discovery links only; do not request or extract provider audio."""
+    query = " ".join(query.split())
+    if not query:
+        raise ValueError("Enter a song title and artist.")
+    encoded = quote(query, safe="")
+    if len(encoded) > 350:
+        raise ValueError("Search is too long. Enter a shorter title and artist.")
+    return {
+        "YouTube": "https://www.youtube.com/results?" + urlencode({"search_query": query + " official audio"}),
+        "YouTube Music": "https://music.youtube.com/search?" + urlencode({"q": query}),
+        "Spotify": "https://open.spotify.com/search/" + encoded,
+        "Apple Music": "https://music.apple.com/us/search?" + urlencode({"term": query}),
+        "SoundCloud": "https://soundcloud.com/search/sounds?" + urlencode({"q": query}),
+        "Bandcamp": "https://bandcamp.com/search?" + urlencode({"q": query}),
+        "Deezer": "https://www.deezer.com/search/" + encoded,
+        "MusicBrainz": "https://musicbrainz.org/search?" + urlencode({"query": query, "type": "recording", "method": "indexed"}),
+    }
 
 
 def extract_track(query):
@@ -522,6 +543,25 @@ class Music(commands.Cog):
 
     async def cog_load(self):
         self.bot.add_view(self.persistent_view)
+
+    @commands.hybrid_command(name="musicsearch", description="Find official recordings across music directories.")
+    @app_commands.describe(query="Track title and artist")
+    async def music_search(self, ctx: commands.Context, *, query: str):
+        """Open official service search results; does not start playback."""
+        try:
+            links = music_directory_links(query)
+        except ValueError as exc:
+            return await ctx.send(str(exc), ephemeral=True)
+        view = discord.ui.View(timeout=180)
+        for index, (label, url) in enumerate(links.items()):
+            view.add_item(discord.ui.Button(label=label, url=url, row=index // 4))
+        embed = styled_embed(
+            title="EDITH // Music Directory",
+            description=f"**{discord.utils.escape_markdown(' '.join(query.split()))}**\n"
+                        "Choose a service to find the original release. Opens official search; does not queue audio.",
+            section="Music",
+        )
+        await ctx.send(embed=embed, view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     async def resolve_song(self, guild_id, query, requester):
         """Short, bounded, guild-isolated cache of named searches only."""
