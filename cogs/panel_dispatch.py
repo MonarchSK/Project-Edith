@@ -82,7 +82,7 @@ class ActivityView(discord.ui.View):
         if not cog:
             return await interaction.response.send_message("Module unavailable.", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
-        payload = (await cog.rank_message(interaction.user, interaction.channel) if self.mode == "levels"
+        payload = (await cog.rank_message(interaction.user, interaction.channel, private=True) if self.mode == "levels"
                    else {"embed": await cog.status_embed(guild, interaction.user)})
         await interaction.followup.send(**payload, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 

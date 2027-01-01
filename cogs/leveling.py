@@ -9,16 +9,17 @@ import asyncio
 import collections
 import discord
 from core.presentation import make_embed, styled_embed, member_header, member_embed
-from core.member_hud import hud_message
+from core.member_hud import hud_message, weekly_hud_message
 from discord import app_commands
 from discord.ext import commands, tasks
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import imageio_ffmpeg
 import config
-from core.routing import configured_channel, is_command_message
+from core.routing import configured_channel, is_command_message, dedicated_backup_guild, is_backup_channel
 from core.security import safe_self_role,unique_named_role,allowed
 from core.role_hub import safe_milestone_role
 from core.progression import MAX_LEVEL, MILESTONE_ROLES, xp_for_level as calculate_xp_for_level, advance_level
+from core.activity_stats import record_activity, member_activity, weekly_activity, prune_activity, utc_day
 
 MSG_COOLDOWN_SECONDS = 60
 MSG_XP_MIN = 15
@@ -180,6 +181,7 @@ class Leveling(commands.Cog):
         self.bot = bot
         self.msg_cooldowns = {}
         self.xp_lock = asyncio.Lock()
+        self.last_prune_day = None
         self.voice_xp_loop.start()
         self.weekly_report_loop.start()
 
@@ -404,68 +406,56 @@ class Leveling(commands.Cog):
         msg = await channel.send(embed=embed, view=view)
         view.message = msg
 
-    async def generate_weekly_report_embed(self, guild: discord.Guild) -> discord.Embed:
-        await self.init_db()
-        async with self.bot.db.execute("""
-            SELECT user_id, user_name, level, xp, messages_count, voice_minutes
-            FROM levels WHERE guild_id=?
-            ORDER BY level DESC, xp DESC
-        """, (guild.id,)) as cursor:
-            all_records = await cursor.fetchall()
+    async def weekly_readout(self, guild, *, end=None):
+        stats = await weekly_activity(self.bot.db, guild.id, end=end)
+        stats["top_channels"]=self.visible_top_channels(guild,stats.pop("channels"))
+        def leaderboard(rows, ix, suffix):
+            return "\n".join(f"{i}. <@{r[0]}> · **{r[ix]:,} {suffix}**"
+                              for i,r in enumerate(rows,1)) or "No recorded activity"
+        embed = make_embed("EDITH // Weekly signal",
+            f"**{stats['start']} – {stats['end']} UTC**\n"
+            f"**{stats['active']:,}** active members · **{stats['messages']:,}** messages · "
+            f"**{stats['voice_minutes']:,} min** voice\n"
+            f"Activity history available since {stats['tracked_since']}.",
+            section="Weekly activity", timestamp=datetime.now(timezone.utc))
+        embed.add_field(name="Message leaders",value=leaderboard(stats["chat_top"],2,"msgs"),inline=True)
+        embed.add_field(name="Voice leaders",value=leaderboard(stats["voice_top"],3,"min"),inline=True)
+        chat,voice=stats["top_channels"]
+        embed.add_field(name="Top visible channels",value=f"Chat: {discord.utils.escape_markdown(chat[0])} ({chat[1]:,} msgs)\nVoice: {discord.utils.escape_markdown(voice[0])} ({voice[1]:,} min)",inline=False)
+        return embed,stats
 
-        total_members = len(all_records)
-        total_messages = sum(r[4] for r in all_records)
-        total_voice_mins = sum(r[5] for r in all_records)
+    async def generate_weekly_report_embed(self, guild):
+        return (await self.weekly_readout(guild))[0]
 
-        top_typer = max(all_records, key=lambda r: r[4]) if all_records else None
-        top_voice = max(all_records, key=lambda r: r[5]) if all_records else None
-
-        embed = styled_embed(
-            title="📈 Project-Edith // Weekly Community Level Report",
-            description=(
-                f"Weekly leaderboard digest and cumulative activity standings for **{guild.name}**.\n"
-                f"Tracked Operatives: `{total_members}` | Total Messages: `{total_messages}` | Total Voice: `{total_voice_mins} mins`\n"
-            ),
-            color=discord.Color.from_rgb(46, 204, 113),
-            timestamp=datetime.now(timezone.utc)
-        )
-        if guild.icon:
-            embed.set_thumbnail(url=guild.icon.url)
-
-        if top_typer and top_typer[4] > 0:
-            embed.add_field(name="💬 Chat Champion", value=f"<@{top_typer[0]}> (`{top_typer[4]}` msgs)", inline=True)
-        if top_voice and top_voice[5] > 0:
-            embed.add_field(name="🎙️ Voice Titan", value=f"<@{top_voice[0]}> (`{top_voice[5]}` mins)", inline=True)
-
-        lines = []
-        medals = ["🥇", "🥈", "🥉", "🎖️", "🎖️"]
-        for idx, (uid, name, lvl, xp, msgs, voice) in enumerate(all_records[:5]):
-            medal = medals[idx]
-            lines.append(f"{medal} **{name or 'Operative'}** (<@{uid}>)\n   ↳ Level **{lvl} / {MAX_LEVEL}** • `{xp} XP` • `{msgs} msgs` • `{voice}m VC`")
-
-        if lines:
-            embed.add_field(name="🏆 Top 5 Operative Roster", value="\n\n".join(lines), inline=False)
-        else:
-            embed.add_field(name="🏆 Top 5 Operative Roster", value="*No activity logged yet.*", inline=False)
-
-        embed.add_field(
-            name="🚀 Earn XP This Week",
-            value="Participate in discussions, join voice lounges, bump the server every 2 hours, and catch random XP drops!",
-            inline=False
-        )
-        embed.set_footer(text="Project-Edith • Weekly Automated Digest")
-        return embed
+    async def weekly_message(self, guild, channel, *, end=None):
+        embed,stats=await self.weekly_readout(guild,end=end)
+        return await weekly_hud_message(embed,guild,channel,stats)
 
     @tasks.loop(hours=1)
     async def weekly_report_loop(self):
         now = datetime.now(timezone.utc)
+        today=utc_day(now)
+        if self.last_prune_day != today:
+            try:
+                await prune_activity(self.bot.db,day=today)
+                self.last_prune_day=today
+            except Exception as e:
+                print(f"[ACTIVITY PRUNE ERROR] {e}")
         if now.weekday() == 6 and now.hour == 0:
             for guild in self.bot.guilds:
+                if dedicated_backup_guild(guild.id):
+                    continue
                 channel = await configured_channel(self.bot, guild, "announcements")
                 if channel:
-                    embed = await self.generate_weekly_report_embed(guild)
+                    # Seven completed UTC days; durable marker prevents repeated
+                    # startup sends during the same scheduled reporting window.
+                    end=today-timedelta(days=1)
+                    if await self.bot.guild_settings.get(guild.id,"weekly_report_end") == end.isoformat():
+                        continue
                     try:
-                        await channel.send(content="📊 **The Weekly Server Activity & Level Report is live!**", embed=embed)
+                        await channel.send(**await self.weekly_message(guild,channel,end=end),
+                                           allowed_mentions=discord.AllowedMentions.none())
+                        await self.bot.guild_settings.set(guild.id,"weekly_report_end",end.isoformat())
                     except Exception as e:
                         print(f"[WEEKLY REPORT ERROR] Could not send report: {e}")
 
@@ -473,22 +463,32 @@ class Leveling(commands.Cog):
     async def before_weekly_report(self):
         await self.bot.wait_until_ready()
 
-    @commands.command(name="weeklyreport", aliases=["levelreport", "weekly_report"])
+    @commands.command(name="weeklyreport", aliases=["levelreport", "weekly_report","weekly"])
     @commands.has_permissions(administrator=True)
+    @commands.guild_only()
     async def prefix_weekly_report(self, ctx: commands.Context):
-        embed = await self.generate_weekly_report_embed(ctx.guild)
-        await ctx.send(embed=embed)
+        await ctx.send(**await self.weekly_message(ctx.guild,ctx.channel),
+                       allowed_mentions=discord.AllowedMentions.none())
 
-    @app_commands.command(name="weekly_report", description="Generate the Weekly Server Level & Activity Report.")
+    @app_commands.command(name="weekly_report", description="Show the last seven UTC days of recorded server activity.")
     @app_commands.checks.has_permissions(administrator=True)
     async def slash_weekly_report(self, interaction: discord.Interaction):
         await interaction.response.defer()
-        embed = await self.generate_weekly_report_embed(interaction.guild)
-        await interaction.followup.send(embed=embed)
+        await interaction.followup.send(**await self.weekly_message(interaction.guild,interaction.channel),
+                                        allowed_mentions=discord.AllowedMentions.none())
+
+    async def log_activity(self, member, channel, kind, base_xp):
+        amount=math.ceil(base_xp*BOOSTER_XP_MULTIPLIER) if is_server_booster(member) else base_xp
+        await record_activity(self.bot.db,member.guild.id,member.id,member.display_name,
+                              channel.id,kind,amount)
+        backup=self.bot.get_cog("DiscordMemoryBackup")
+        if backup:
+            backup.mark_dirty()
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        if message.author.bot or not message.guild:
+        if (message.author.bot or not message.guild or dedicated_backup_guild(message.guild.id)
+                or is_backup_channel(message.channel)):
             return
 
         if await is_command_message(self.bot, message):
@@ -505,13 +505,7 @@ class Leveling(commands.Cog):
         self.msg_cooldowns[(message.guild.id, message.author.id)] = now
         base_xp = random.randint(MSG_XP_MIN, MSG_XP_MAX)
 
-        await self.init_db()
-        await self.bot.db.execute("""
-            INSERT INTO levels (guild_id,user_id, user_name, xp, level, messages_count, voice_minutes)
-            VALUES (?, ?, ?, 0, 1, 1, 0)
-            ON CONFLICT(guild_id,user_id) DO UPDATE SET messages_count = messages_count + 1
-        """, (message.guild.id, message.author.id, message.author.display_name))
-        await self.bot.db.commit()
+        await self.log_activity(message.author,message.channel,"message",base_xp)
 
         await self.add_xp(message.author, base_xp, reason="Message XP", channel=message.channel)
 
@@ -524,6 +518,8 @@ class Leveling(commands.Cog):
             return
 
         for guild in self.bot.guilds:
+            if dedicated_backup_guild(guild.id):
+                continue
             for vc in guild.voice_channels:
                 non_bot_members = [m for m in vc.members if not m.bot]
                 if len(non_bot_members) < 2 or vc == guild.afk_channel:
@@ -533,12 +529,7 @@ class Leveling(commands.Cog):
                     if not member.voice or member.voice.self_deaf or member.voice.deaf:
                         continue
 
-                    await self.bot.db.execute("""
-                        INSERT INTO levels (guild_id,user_id, user_name, xp, level, messages_count, voice_minutes)
-                        VALUES (?, ?, ?, 0, 1, 0, 1)
-                        ON CONFLICT(guild_id,user_id) DO UPDATE SET voice_minutes = voice_minutes + 1
-                    """, (member.guild.id, member.id, member.display_name))
-                    await self.bot.db.commit()
+                    await self.log_activity(member,vc,"voice",VOICE_XP_PER_MINUTE)
 
                     await self.add_xp(member, VOICE_XP_PER_MINUTE, reason="Voice Channel XP")
 
@@ -546,20 +537,26 @@ class Leveling(commands.Cog):
     async def before_voice_loop(self):
         await self.bot.wait_until_ready()
 
-    async def _rank_readout(self, target: discord.Member):
+    async def _rank_readout(self, target: discord.Member, *, private=False):
         data = await self.get_or_create_user(target.guild.id, target.id, target.display_name)
         needed = calculate_xp_for_level(data["level"])
         ratio = 1.0 if data["level"] >= MAX_LEVEL else min(1.0, max(0.0, data["xp"] / max(1, needed)))
         bar = get_progress_bar(1, 1) if data["level"] >= MAX_LEVEL else get_progress_bar(data["xp"], needed)
 
-        async with self.bot.db.execute("SELECT user_id FROM levels WHERE guild_id=? ORDER BY level DESC, xp DESC, user_id", (target.guild.id,)) as cursor:
-            all_users = await cursor.fetchall()
-
-        rank_pos = 1
-        for idx, row in enumerate(all_users):
-            if row[0] == target.id:
-                rank_pos = idx + 1
-                break
+        async with self.bot.db.execute("""SELECT COUNT(*),
+            1+SUM(CASE WHEN level>? OR (level=? AND xp>?) OR
+                (level=? AND xp=? AND user_id<?) THEN 1 ELSE 0 END)
+            FROM levels WHERE guild_id=?""",
+            (data["level"],data["level"],data["xp"],data["level"],data["xp"],target.id,target.guild.id)) as cursor:
+            total,rank_pos=await cursor.fetchone()
+        activity=await member_activity(self.bot.db,target.guild.id,target.id)
+        # Public profiles must never reveal channel names restricted to some viewers.
+        # Private own-profile requests may show channels the requester can still see.
+        activity["top_channels"]=self.visible_top_channels(target.guild,activity.pop("channels"),viewer=target if private else None)
+        activity["created"]=target.created_at.date().isoformat()
+        activity["joined"]=target.joined_at.date().isoformat() if target.joined_at else "Unknown"
+        activity["username"]=str(target.name)
+        activity["guild"]=target.guild.name
 
         embed = member_embed(
             "Rank profile", target,
@@ -569,44 +566,87 @@ class Leveling(commands.Cog):
         upcoming = [lvl for lvl in sorted(MILESTONE_ROLES) if lvl > data["level"]]
         perk = MILESTONE_ROLES[upcoming[0]][0] if upcoming else "All milestones unlocked"
         boost = "1.5x" if is_server_booster(target) else "1.0x"
-        details = dict(rank=rank_pos, total=len(all_users), level=data["level"], maximum=MAX_LEVEL,
+        details = dict(rank=rank_pos, total=total, level=data["level"], maximum=MAX_LEVEL,
                        xp=data["xp"], needed=needed, messages=data["messages_count"],
-                       voice_minutes=data["voice_minutes"], multiplier=boost, next_role=perk, progress=ratio)
+                       voice_minutes=data["voice_minutes"], multiplier=boost, next_role=perk, progress=ratio, activity=activity)
         # Compact readable fallback; Discord mobile stacks inline fields vertically.
         embed.description = (
-            f"**LVL {data['level']} / {MAX_LEVEL}** · **Rank #{rank_pos:,} / {len(all_users):,}** · {boost} XP\n"
+            f"**LVL {data['level']} / {MAX_LEVEL}** · **Rank #{rank_pos:,} / {total:,}** · {boost} XP\n"
             f"**XP** {data['xp']:,} / {needed:,} · {int(ratio*100)}%\n"
             f"`{bar}`\n"
             f"**Messages** {data['messages_count']:,} · **Voice** {data['voice_minutes']:,} min\n"
-            f"**Next milestone** {perk}"
+            f"**Next milestone** {perk}\n"
+            f"**Message rank** #{activity['message_rank']:,} · **Voice rank** #{activity['voice_rank']:,}\n"
+            f"**Today** {activity['periods'][1][0]:,} msgs / {activity['periods'][1][1]:,} min\n"
+            f"**7 days** {activity['periods'][7][0]:,} msgs / {activity['periods'][7][1]:,} min\n"
+            f"**14 days** {activity['periods'][14][0]:,} msgs / {activity['periods'][14][1]:,} min\n"
+            f"**Activity tracks** Chat LVL {activity['message_track']['level']} ({activity['message_track']['total_xp']:,} XP) · "
+            f"Voice LVL {activity['voice_track']['level']} ({activity['voice_track']['total_xp']:,} XP)\n"
+            f"**Top visible chat** {discord.utils.escape_markdown(activity['top_channels'][0][0])} ({activity['top_channels'][0][1]:,} msgs)\n"
+            f"**Top visible voice** {discord.utils.escape_markdown(activity['top_channels'][1][0])} ({activity['top_channels'][1][1]:,} min)\n"
+            f"**Created** {activity['created']} · **Joined** {activity['joined']}\n"
+            f"Recorded since {activity['tracked_since']} (UTC)."
         )
         embed.set_footer(text="EDITH • Leveling")
         return embed, details
 
+    @staticmethod
+    def visible_top_channels(guild, rows, *, viewer=None):
+        best=[]
+        for ix in (1,2):
+            chosen=("No visible activity",0)
+            for row in sorted(rows,key=lambda r:(-r[ix],r[0])):
+                if not row[ix]:
+                    break
+                ch=guild.get_channel(row[0])
+                if not isinstance(ch,(discord.TextChannel,discord.VoiceChannel,discord.StageChannel)) or is_backup_channel(ch):
+                    continue
+                # Global visibility requires default access and no explicit view denies.
+                # Private own-profile views can show current member-visible channels.
+                public=ch.permissions_for(guild.default_role).view_channel and not any(
+                    o.view_channel is False for o in ch.overwrites.values())
+                if (ch.permissions_for(viewer).view_channel if viewer is not None else public):
+                    chosen=(ch.name,row[ix])
+                    break
+            best.append(chosen)
+        return best
+
     async def _build_rank_embed(self, target: discord.Member) -> discord.Embed:
         return (await self._rank_readout(target))[0]
 
-    async def rank_message(self, target, channel):
-        embed, details = await self._rank_readout(target)
+    async def rank_message(self, target, channel, *, private=False):
+        embed, details = await self._rank_readout(target,private=True) if private else await self._rank_readout(target)
         alt = (f"EDITH rank profile for {target.display_name}. Level {details['level']} of {details['maximum']}; "
                f"server rank {details['rank']} of {details['total']}; XP {details['xp']} of {details['needed']}, "
                f"{int(details['progress']*100)} percent; XP multiplier {details['multiplier']}; "
                f"messages {details['messages']}; voice time {details['voice_minutes']} minutes; "
                f"next milestone: {details['next_role']}.")
+        a=details.get("activity")
+        if a:
+            alt += (f" Message rank #{a['message_rank']}; voice rank #{a['voice_rank']}. "
+                    f"Today {a['periods'][1][0]} messages, {a['periods'][1][1]} voice min; "
+                    f"7 days {a['periods'][7][0]} messages, {a['periods'][7][1]} voice min; "
+                    f"14 days {a['periods'][14][0]} messages, {a['periods'][14][1]} voice min. "
+                    f"Chat track level {a['message_track']['level']}, {a['message_track']['total_xp']} XP; "
+                    f"voice track level {a['voice_track']['level']}, {a['voice_track']['total_xp']} XP. "
+                    f"Top channels: {a['top_channels'][0][0]} ({a['top_channels'][0][1]} msgs), "
+                    f"{a['top_channels'][1][0]} ({a['top_channels'][1][1]} min). "
+                    f"Created {a['created']}; joined {a['joined']}. Tracking since {a['tracked_since']} UTC.")
         return await hud_message(embed, target, channel, module="PROGRESSION",
             headline=f"LEVEL {details['level']:02d}", rank_details=details, alt=alt, image_only=True)
 
     @commands.command(name="rank")
     async def rank_cmd(self, ctx: commands.Context, member: discord.Member = None):
         target = member or ctx.author
-        await ctx.send(**await self.rank_message(target, ctx.channel))
+        await ctx.send(**await self.rank_message(target, ctx.channel),allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name="rank", description="Check your rank, level, and XP progression.")
     @app_commands.describe(member="Member to inspect")
-    async def slash_rank(self, interaction: discord.Interaction, member: discord.Member = None):
+    async def slash_rank(self, interaction: discord.Interaction, member: discord.Member = None, private: bool = False):
         target = member or interaction.user
-        await interaction.response.defer()
-        await interaction.followup.send(**await self.rank_message(target, interaction.channel))
+        await interaction.response.defer(ephemeral=private)
+        await interaction.followup.send(**await self.rank_message(target, interaction.channel,
+                                        private=private and target.id==interaction.user.id),ephemeral=private,allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="dropxp")
     @commands.has_permissions(administrator=True)

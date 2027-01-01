@@ -18,6 +18,7 @@ from core.ai_store import init_ai_schema
 from core.onboarding import init_onboarding_schema
 from dashboard.store import init_dashboard_schema
 from core.guild_migration import migrate_guild_schema
+from core.activity_stats import init_activity_schema
 
 SCHEMA_VERSION = 2
 LEGACY_TABLES = frozenset({
@@ -77,6 +78,7 @@ def initialize_database(path: str | Path, legacy_guild_id: int = 0) -> None:
             init_ai_schema(conn)
             init_dashboard_schema(conn)
             init_onboarding_schema(conn)
+            init_activity_schema(conn)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             conn.commit()
         except BaseException:

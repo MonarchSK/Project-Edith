@@ -117,58 +117,209 @@ async def hud_message(embed, member, channel, *, module, headline, metrics=(), p
     return result
 
 
-RANK_SIZE = (960, 328)
+RANK_SIZE = (1200, 760)
+WEEKLY_SIZE = (1200, 750)
+INK, PANEL, BORDER = "#EAF5FF", "#121F31", "#284460"
+CYAN, VIOLET, MUTED, GOLD = "#42E8FF", "#C69AFF", "#A6BDD3", "#FFD481"
+
+
+def canvas(size):
+    im=Image.new("RGB",size,"#080E19")
+    d=ImageDraw.Draw(im)
+    w,h=size
+    for x in range(0,w,32):
+        d.line((x,0,x,h),fill="#0E192A")
+    for y in range(0,h,32):
+        d.line((0,y,w,y),fill="#0E192A")
+    d.line((0,2,350,2),fill=CYAN,width=5)
+    d.line((w-240,h-3,w-1,h-3),fill=VIOLET,width=5)
+    return im,d
+
+
+def cell(d,xy,accent=BORDER):
+    x,y,r,b=xy
+    d.polygon([(x+10,y),(r,y),(r,b-10),(r-10,b),(x,b),(x,y+10)],
+              fill=PANEL,outline=BORDER,width=1)
+    d.line((x+12,y,r-12,y),fill=accent,width=2)
+
+
+def line(d,xy,txt,size,maxwidth,fill=INK,anchor=None):
+    t,f=fit(d,txt,size,maxwidth)
+    d.text(xy,t,font=f,fill=fill,anchor=anchor)
+
+
+def progress_bar(d,x,y,w,ratio,color):
+    d.rounded_rectangle((x,y,x+w,y+9),radius=4,fill="#2A4058")
+    fill=int(w*min(1,max(0,ratio)))
+    if fill:
+        d.rounded_rectangle((x,y,x+fill,y+9),radius=min(4,fill//2),fill=color)
+
+
+def voice_text(minutes):
+    return f"{minutes//60:,}h {minutes%60:02d}m" if minutes>=60 else f"{minutes:,} min"
+
+
+def trend_chart(d,rect,trend):
+    """Two independent labeled scales; gaps explicitly denote unavailable dates."""
+    x,y,r,b=rect
+    cell(d,rect)
+    d.text((x+16,y+13),"ACTIVITY SIGNAL",font=font(20),fill=INK)
+    d.text((r-16,y+13),"UTC · gaps = not tracked",font=font(17),fill=MUTED,anchor="ra")
+    if not trend:
+        d.text(((x+r)//2,(y+b)//2),"No activity history",font=font(25),fill=MUTED,anchor="mm")
+        return
+    # Two small multiples avoid implying message and minute scales are equal.
+    chart_x=x+134; chart_r=r-22
+    step=(chart_r-chart_x)/max(1,len(trend)-1)
+    strip=(b-y-62)//2
+    for ix,label,color,unit in ((1,"CHAT",CYAN,"msgs"),(2,"VOICE",VIOLET,"min")):
+        top=y+39+(ix-1)*strip
+        bottom=top+strip-7
+        peak=max(1,max((row[ix] or 0) for row in trend))
+        d.text((x+16,top+3),label,font=font(18),fill=color)
+        line(d,(x+16,top+24),f"{peak:,} {unit}",16,108,MUTED)
+        d.line((chart_x,bottom,chart_r,bottom),fill=BORDER,width=1)
+        d.line((chart_x,top+3,chart_r,top+3),fill="#263A50")
+        last=None
+        for i,row in enumerate(trend):
+            xx=round(chart_x+i*step)
+            if row[ix] is None:
+                d.line((xx,bottom-2,xx,bottom+2),fill=MUTED,width=2)
+                last=None
+                continue
+            yy=round(bottom-(bottom-top-5)*row[ix]/peak)
+            if last is not None:
+                d.line((*last,xx,yy),fill=color,width=3)
+            d.ellipse((xx-3,yy-3,xx+3,yy+3),fill=color)
+            last=(xx,yy)
+    for i in sorted({0,len(trend)//2,len(trend)-1}):
+        d.text((round(chart_x+i*step),b-18),trend[i][0][5:],font=font(14),fill=MUTED,anchor="mt")
 
 
 def render_rank_hud(avatar_bytes, *, name, rank, total, level, maximum, xp, needed,
-                    messages, voice_minutes, multiplier, next_role, progress):
-    """A complete landscape profile: no essential stats are relegated to the embed."""
-    im = Image.new("RGB", RANK_SIZE, "#080D19")
-    d = ImageDraw.Draw(im)
-    cyan, pink, muted, white = "#22E6FF", "#FF43D0", "#A5BBD1", "#F4F9FF"
-    d.polygon([(1,1),(931,1),(958,28),(958,326),(28,326),(1,299)],
-              fill="#101A2A", outline="#36536D", width=2)
-    # Subtle pattern and angular accents, away from the data.
-    for y in range(22, 305, 22):
-        d.line((17,y,943,y), fill="#142335", width=1)
-    d.line((2,1,365,1), fill=cyan, width=5)
-    d.line((730,326,958,326), fill=pink, width=5)
-    d.line((938,30,938,101), fill=pink, width=3)
-    d.polygon([(44,43),(189,43),(216,70),(216,215),(189,242),(44,242),(17,215),(17,70)],
-              fill="#203448", outline=cyan, width=3)
+                    messages, voice_minutes, multiplier, next_role, progress, activity=None):
+    """Original landscape EDITH dashboard; combined rank remains the reward track."""
+    im,d=canvas(RANK_SIZE)
+    a=activity or {}
+    # Identity header: deliberately separate from the progression and metrics.
     with Image.open(io.BytesIO(avatar_bytes)) as source:
-        if source.width > 1024 or source.height > 1024:
+        if source.width>1024 or source.height>1024:
             raise ValueError("Unexpected avatar dimensions")
-        portrait = ImageOps.fit(source.convert("RGB"), (174,174))
-    mask = Image.new("L", (174,174), 0)
-    ImageDraw.Draw(mask).polygon([(16,0),(157,0),(173,16),(173,157),(157,173),(16,173),(0,157),(0,16)], fill=255)
-    im.paste(portrait, (30,56), mask)
-    d.line((46,247,188,247), fill=pink, width=3)
-    d.text((117,268), "SERVER RANK", font=font(17), fill=muted, anchor="ma")
-    rank_text, f = fit(d, f"#{rank:,} / {total:,}", 23, 190)
-    d.text((117,290), rank_text, font=f, fill=white, anchor="ma")
-    x = 244
-    d.text((x,19), "EDITH // PROGRESSION", font=font(19), fill=cyan)
-    member_name, f = fit(d, name, 27, 675)
-    d.text((x,46), member_name, font=f, fill=white)
-    d.text((x,79), f"LEVEL {level:02d} / {maximum}", font=font(43), fill=cyan)
-    ratio = min(1.0, max(0.0, float(progress)))
-    d.text((x,135), f"XP  {xp:,} / {needed:,}" if level < maximum else f"XP  {xp:,} · MAX LEVEL", font=font(22), fill=white)
-    d.text((917,135), f"{int(ratio*100)}%", font=font(22), fill=cyan, anchor="ra")
-    for i in range(24):
-        sx = x + 28*i
-        d.polygon([(sx,169),(sx+23,169),(sx+18,188),(sx-5,188)],
-                  fill=cyan if i < int(ratio*24) else "#293D54")
-    for i,(label,value) in enumerate((("MESSAGES",f"{messages:,}"),("VOICE TIME",f"{voice_minutes:,} min"),("XP BOOST",multiplier))):
-        sx = x + i*230
-        d.rectangle((sx,206,sx+212,263), fill="#18283B", outline="#304A63")
-        d.text((sx+10,212), label, font=font(16), fill=muted)
-        v,f=fit(d,value,25,193)
-        d.text((sx+10,231), v, font=f, fill=white)
-    d.text((x,282), "NEXT MILESTONE", font=font(16), fill=pink)
-    perk, f=fit(d,next_role,23,470)
-    d.text((x+196,277), perk, font=f, fill=white)
-    buf=io.BytesIO()
-    im.save(buf, format="PNG", optimize=True)
-    buf.seek(0)
+        avatar=ImageOps.fit(source.convert("RGB"),(84,84))
+    mask=Image.new("L",(84,84),0)
+    ImageDraw.Draw(mask).polygon([(12,0),(72,0),(83,12),(83,72),(72,83),(12,83),(0,72),(0,12)],fill=255)
+    d.polygon([(39,18),(103,18),(119,34),(119,98),(103,114),(39,114),(23,98),(23,34)],
+              fill="#1B3448",outline=CYAN,width=2)
+    im.paste(avatar,(29,24),mask)
+    d.text((134,18),"EDITH / MEMBER TELEMETRY",font=font(19),fill=CYAN)
+    line(d,(134,43),name,35,720)
+    line(d,(134,85),f"@{a.get('username','')}  ·  {a.get('guild','')}",20,720,MUTED)
+    d.text((1170,23),"ACCOUNT CREATED",font=font(16),fill=MUTED,anchor="ra")
+    d.text((1170,43),a.get("created","Unknown"),font=font(22),fill=INK,anchor="ra")
+    d.text((1170,74),"SERVER JOINED",font=font(16),fill=MUTED,anchor="ra")
+    d.text((1170,94),a.get("joined","Unknown"),font=font(22),fill=INK,anchor="ra")
+
+    cell(d,(24,130,1176,254),CYAN)
+    d.text((42,142),"COMBINED LEVEL",font=font(18),fill=MUTED)
+    d.text((42,165),f"{level:02d} / {maximum}",font=font(46),fill=CYAN)
+    d.text((42,224),f"#{rank:,} / {total:,}  ·  {multiplier} XP",font=font(19),fill=INK)
+    line(d,(334,148),f"XP  {xp:,} / {needed:,}" if level<maximum else "MAX LEVEL",26,630)
+    d.text((1153,148),f"{int(progress*100)}%",font=font(25),fill=CYAN,anchor="ra")
+    progress_bar(d,334,188,817,progress,CYAN)
+    line(d,(334,208),f"NEXT: {next_role}",22,805,GOLD)
+
+    # Source-specific ranks, activity, and new source XP tracks.
+    for i,(title,color,key,lifetime,ix) in enumerate((
+        ("MESSAGE",CYAN,"message",f"{messages:,} msgs",0),
+        ("VOICE",VIOLET,"voice",voice_text(voice_minutes),1))):
+        x=24+i*584; r=x+568
+        cell(d,(x,268,r,482),color)
+        d.text((x+16,281),title,font=font(23),fill=color)
+        d.text((r-16,281),f"#{a.get(key+'_rank','—')}",font=font(30),fill=INK,anchor="ra")
+        d.text((x+16,316),"TODAY",font=font(16),fill=MUTED)
+        d.text((x+151,316),"7 DAYS",font=font(16),fill=MUTED)
+        d.text((x+286,316),"14 DAYS",font=font(16),fill=MUTED)
+        d.text((x+421,316),"LIFETIME",font=font(16),fill=MUTED)
+        for j,n in enumerate((1,7,14)):
+            v=a.get("periods",{}).get(n,(0,0))[ix]
+            line(d,(x+16+j*135,339),f"{v:,}" if ix==0 else voice_text(v),24,126)
+        line(d,(x+421,339),lifetime,24,130)
+        d.line((x+16,374,r-16,374),fill=BORDER)
+        t=a.get(key+"_track",dict(level=1,xp=0,needed=155,total_xp=0,progress=0))
+        d.text((x+16,386),f"TRACK LVL {t['level']:02d}",font=font(21),fill=color)
+        line(d,(r-16,387),f"{t['total_xp']:,} track XP",19,286,INK,anchor="ra")
+        line(d,(x+16,415),f"{t['xp']:,} / {t['needed']:,} XP",19,530,MUTED)
+        progress_bar(d,x+16,447,r-x-32,t["progress"],color)
+
+    # Bottom strip: two top channels and a compact 14-day history plot.
+    cell(d,(24,496,410,716),GOLD)
+    d.text((40,510),"TOP CHANNELS",font=font(21),fill=INK)
+    d.text((40,536),"14 days · visible channels only",font=font(17),fill=MUTED)
+    tops=a.get("top_channels",[("No visible activity",0),("No visible activity",0)])
+    for i,(name_,val) in enumerate(tops):
+        y=573+i*62; color=(CYAN,VIOLET)[i]
+        d.text((40,y),("CHAT" if i==0 else "VOICE"),font=font(16),fill=color)
+        line(d,(40,y+20),name_,21,244)
+        line(d,(393,y+20),f"{val:,} msgs" if i==0 else voice_text(val),20,130,INK,anchor="ra")
+    trend_chart(d,(426,496,1176,716),a.get("trend",[]))
+    line(d,(24,732),f"History since {a.get('tracked_since','activation')} UTC · eligible chat & voice · track XP is separate from milestone XP.",19,1150,MUTED)
+    buf=io.BytesIO(); im.save(buf,format="PNG",optimize=True); buf.seek(0)
     return buf
+
+
+def render_weekly_hud(name,stats):
+    im,d=canvas(WEEKLY_SIZE)
+    d.text((24,20),"EDITH / WEEKLY SIGNAL",font=font(20),fill=CYAN)
+    line(d,(24,44),name,36,760)
+    d.text((1174,25),f"{stats['start']} - {stats['end']} UTC",font=font(21),fill=INK,anchor="ra")
+    for i,(label,value,color) in enumerate((
+        ("ACTIVE MEMBERS",f"{stats['active']:,}",GOLD),("MESSAGES",f"{stats['messages']:,}",CYAN),
+        ("VOICE TIME",voice_text(stats["voice_minutes"]),VIOLET))):
+        x=24+i*389
+        cell(d,(x,102,x+374,181),color)
+        d.text((x+15,113),label,font=font(17),fill=MUTED)
+        line(d,(x+15,137),value,31,342,color)
+    for i,(key,label,idx,color) in enumerate((
+        ("chat_top","MESSAGE LEADERS",2,CYAN),("voice_top","VOICE LEADERS",3,VIOLET))):
+        x=24+i*584; r=x+568
+        cell(d,(x,195,r,421),color)
+        d.text((x+16,207),label,font=font(21),fill=color)
+        if not stats[key]:
+            d.text((x+16,247),"No recorded activity",font=font(24),fill=MUTED)
+        for j,row in enumerate(stats[key]):
+            y=240+j*34
+            d.text((x+16,y),f"{j+1:02d}",font=font(22),fill=color)
+            line(d,(x+61,y),row[1] or f"Member {row[0]}",23,330)
+            line(d,(r-16,y),f"{row[idx]:,}" if idx==2 else voice_text(row[idx]),23,145,INK,anchor="ra")
+    cell(d,(24,435,1176,491),GOLD)
+    d.text((40,447),"TOP CHANNELS",font=font(19),fill=GOLD)
+    for i,(name_,value) in enumerate(stats.get("top_channels",[("No visible activity",0),("No visible activity",0)])):
+        x=244+i*460
+        label=f"CHAT  {name_} · {value:,} msgs" if i==0 else f"VOICE  {name_} · {voice_text(value)}"
+        line(d,(x,449),label,22,436,(CYAN,VIOLET)[i])
+    trend_chart(d,(24,505,1176,710),stats["trend"])
+    line(d,(24,725),f"History since {stats['tracked_since']} UTC · weekly totals, not lifetime · eligible activity only.",18,1150,MUTED)
+    buf=io.BytesIO();im.save(buf,format="PNG",optimize=True);buf.seek(0)
+    return buf
+
+
+async def weekly_hud_message(embed,guild,channel,stats):
+    result={"embed":embed}
+    try:
+        if not guild.me or not channel.permissions_for(guild.me).attach_files or _SLOTS.locked():
+            return result
+        async with _SLOTS:
+            buf=await asyncio.to_thread(render_weekly_hud,guild.name,stats)
+        alt=f"Weekly activity {stats['start']} to {stats['end']} UTC. {stats['active']} active members, {stats['messages']} messages, {stats['voice_minutes']} voice minutes. History since {stats['tracked_since']}."
+        for key,idx,unit in (("chat_top",2,"messages"),("voice_top",3,"minutes")):
+            alt+=" "+key.replace("_"," ")+": "+", ".join(f"{r[1][:40]} {r[idx]} {unit}" for r in stats[key])
+        if "top_channels" in stats:
+            alt+=". Top visible channels: "+", ".join(f"{n[:60]} ({v})" for n,v in stats["top_channels"])
+        result["file"]=discord.File(buf,filename="edith-weekly.png",description=alt[:1024])
+        embed.set_image(url="attachment://edith-weekly.png")
+        embed.clear_fields()
+        embed.description=None
+        embed.title=None
+    except Exception:
+        return {"embed":embed}
+    return result
