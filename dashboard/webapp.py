@@ -108,7 +108,9 @@ def validate_settings(guild,section,data,current,ai_state):
         value=data["ai_daily_limit"]
         if not value.isascii() or not value.isdecimal() or len(value)>5 or not 1<=int(value)<=cap:
             raise ValueError("AI limit exceeds the operator's permitted range.")
-        if data["ai_mode"] not in ("commands","mentions"):
+        if data["ai_mode"]=="chat" and current.get("ai_mode")!="chat":
+            raise ValueError("Enable chat mode in Discord with /aiconfig mode chat so EDITH can post a privacy notice.")
+        if data["ai_mode"] not in ("commands","mentions","chat"):
             raise ValueError("Choose a valid AI mode.")
         enabled=boolean("ai_enabled")
         if enabled and not ready:

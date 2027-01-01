@@ -9,9 +9,10 @@ from discord.ext import commands, tasks
 from core.ai_service import (AIConfig, AIService, AIProviderError, AIContentBlocked,
                              ConversationMemory, MAX_PROMPT_CHARS)
 from core.ai_store import AIUsage
-from core.routing import configured_channel
+from core.routing import configured_channel, guild_prefixes
 
 NO_MENTIONS=discord.AllowedMentions.none()
+CHAT_NOTICE="EDITH AI chat: text messages here may be sent to the AI provider and answered publicly. Do not share private information."
 SECRET_LIKE=re.compile(r"(?i)(?:\b(?:gsk_|xai-)[a-z0-9_-]{16,}|\bsk-[a-z0-9_-]{16,}|\b(?:mfa\.)[a-z0-9_-]{20,}|\b[a-z0-9_-]{20,}\.[a-z0-9_-]{6,}\.[a-z0-9_-]{20,}\b|\bauthorization\s*:\s*bearer\s+\S+)")
 
 
@@ -65,7 +66,14 @@ class AIAssistant(commands.Cog):
         perms=channel.permissions_for(member)
         return bool(perms.view_channel and (private or perms.send_messages))
 
-    async def handle_question(self,guild,channel,member,question,private,send):
+    async def chat_authorized(self,guild,channel):
+        # Opt-in is tied to the exact channel and a visible disclosure; changing
+        # channels or removing the topic cannot silently forward ordinary chat.
+        return (await self.setting(guild.id,"ai_mode","commands")=="chat"
+                and await self.setting(guild.id,"ai_chat_channel_id",0)==channel.id
+                and CHAT_NOTICE in (getattr(channel,"topic",None) or ""))
+
+    async def handle_question(self,guild,channel,member,question,private,send,*,chat_mode=False):
         """Unified request path; send accepts either text or embed and never allows mentions."""
         if not self.config.ready:
             return await send("AI is not enabled by the bot operator.")
@@ -73,6 +81,8 @@ class AIAssistant(commands.Cog):
             return await send("AI is disabled in this server.")
         if not await self.allowed_channel(guild,channel,member,private):
             return await send("Use EDITH's configured AI channel.")
+        if chat_mode and not await self.chat_authorized(guild,channel):
+            return
         question=question.strip()
         if not 1<=len(question)<=MAX_PROMPT_CHARS:
             return await send("Enter a question of 1–1500 characters.")
@@ -105,6 +115,8 @@ class AIAssistant(commands.Cog):
             # Recheck before sending anything externally if an administrator disabled the service.
             if not await self.setting(guild_id,"ai_enabled",False) or not await self.allowed_channel(guild,channel,member,private):
                 return await send("AI access changed. No question was submitted.")
+            if chat_mode and not await self.chat_authorized(guild,channel):
+                return
             remember=bool(await self.setting(guild_id,"ai_memory",True)) and token not in self.invalidated
             history=self.memory.get(memory_key) if remember else []
             submitted=True
@@ -153,19 +165,34 @@ class AIAssistant(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self,message):
-        # Never forward normal chat, bot replies, webhooks or chat history.
+        # Only explicit mentions, or new text in the specifically disclosed chat channel.
+        # Never forward bots, webhooks, history, attachments, or other channels.
         if not self.config.ready or not message.guild or message.author.bot or message.webhook_id or not self.bot.user:
             return
+        if not await self.setting(message.guild.id,"ai_enabled",False):
+            return
+        mode=await self.setting(message.guild.id,"ai_mode","commands")
+        if mode not in ("mentions","chat"):
+            return
         prefix=next((p for p in (f"<@{self.bot.user.id}>",f"<@!{self.bot.user.id}>") if message.content.startswith(p)),None)
-        if not prefix or not await self.setting(message.guild.id,"ai_enabled",False) or await self.setting(message.guild.id,"ai_mode","commands")!="mentions":
+        if not prefix and mode!="chat":
             return
         if not await self.allowed_channel(message.guild,message.channel,message.author,False):
             return
-        # Existing @EDITH prefix commands still belong to Discord.py's command dispatcher.
         ctx=await self.bot.get_context(message)
         if ctx.valid:
             return
-        question=message.content[len(prefix):].strip()
+        automatic=not prefix
+        if automatic:
+            if not await self.chat_authorized(message.guild,message.channel):
+                return
+            if message.content.startswith((*await guild_prefixes(self.bot,message.guild), "!", "/")):
+                return
+            if (getattr(message,"attachments",[]) or getattr(message,"stickers",[])
+                    or getattr(message,"mentions",[]) or getattr(message,"role_mentions",[])
+                    or getattr(message,"mention_everyone",False)):
+                return
+        question=(message.content[len(prefix):] if prefix else message.content).strip()
         if not question:
             return
         async def send(text=None,*,embed=None):
@@ -173,7 +200,7 @@ class AIAssistant(commands.Cog):
                 await message.reply(embed=embed,mention_author=False,allowed_mentions=NO_MENTIONS)
             else:
                 await message.reply(text,mention_author=False,allowed_mentions=NO_MENTIONS)
-        await self.handle_question(message.guild,message.channel,message.author,question,False,send)
+        await self.handle_question(message.guild,message.channel,message.author,question,False,send,chat_mode=automatic)
 
     @commands.hybrid_command(name="aiclear",description="Clear your temporary AI conversation context in this server.")
     @commands.guild_only()
@@ -195,8 +222,8 @@ class AIAssistant(commands.Cog):
     @commands.hybrid_command(name="aiprivacy",description="See what EDITH AI sends and retains.")
     @commands.guild_only()
     async def aiprivacy(self,ctx):
-        await ctx.send(f"EDITH sends only your explicit question and your recent scoped AI conversation (if memory is on) to {self.config.provider_name}. "
-            "Input and output are safety-checked. No server records or unrelated messages are sent. Use only for safe, lawful community conversation. "
+        await ctx.send(f"EDITH sends your explicit question, or plain text you post in an enabled and visibly marked AI chat channel, and your recent scoped AI conversation (if memory is on) to {self.config.provider_name}. "
+            "Input and output are safety-checked. No server records, messages from other channels, or unrelated history are sent. Use only for safe, lawful community conversation. "
             "Temporary conversation context is kept in RAM and expires after 15 minutes of inactivity; /aiclear resets it. "
             f"Request counts are stored in SQLite for quotas, not transcripts. {self.config.provider_name}'s data policy applies. "
             "Slash, prefix and mention AI conversations are public to everyone who can view the configured AI channel. Existing server logs may apply. "
@@ -221,7 +248,7 @@ class AIAssistant(commands.Cog):
             return await ctx.send(f"Operator: {'ready' if self.config.ready else 'disabled or not configured'}\n"
                 f"Provider: {self.config.provider_name} ({self.config.model})\nServer enabled: {enabled}\nAI channel: {channel.mention if channel else 'not configured'}\n"
                 f"Mode: {mode}\nTemporary memory: {memory}\nServer daily limit: {limit}\n"
-                "Options: enabled on/off, mode commands/mentions, memory on/off, limit <number>. "
+                "Options: enabled on/off, mode commands/mentions/chat, memory on/off, limit <number>. "
                 "Configure the channel with /serverconfig ai.",ephemeral=True,allowed_mentions=NO_MENTIONS)
         if setting=="enabled" and value in ("on","off"):
             if value=="on" and (not self.config.ready or not await configured_channel(self.bot,ctx.guild,"ai")):
@@ -230,8 +257,27 @@ class AIAssistant(commands.Cog):
             await self.bot.guild_settings.set(gid,"ai_enabled",value=="on")
             if value=="off":
                 self.clear_memory(gid)
-        elif setting=="mode" and value in ("commands","mentions"):
-            await self.bot.guild_settings.set(gid,"ai_mode",value)
+        elif setting=="mode" and value in ("commands","mentions","chat"):
+            if value=="chat":
+                channel=await configured_channel(self.bot,ctx.guild,"ai")
+                if not self.config.ready or not channel or not await self.setting(gid,"ai_enabled",False):
+                    return await ctx.send("Enable AI and configure its dedicated text channel first.",ephemeral=True,allowed_mentions=NO_MENTIONS)
+                topic=channel.topic or ""
+                new_topic=topic if CHAT_NOTICE in topic else (topic+" | " if topic else "")+CHAT_NOTICE
+                if len(new_topic)>1024:
+                    return await ctx.send("Shorten the AI channel topic to leave room for the privacy notice, then retry.",ephemeral=True,allowed_mentions=NO_MENTIONS)
+                # A visible notice is required before forwarding any unmentioned messages.
+                try:
+                    if new_topic!=topic:
+                        await channel.edit(topic=new_topic,reason="EDITH AI chat privacy notice")
+                    await channel.send(f"**EDITH AI chat enabled**\n{CHAT_NOTICE} Type a question without a mention. "
+                        "Use /aiprivacy for details and /aiclear to reset your conversation.",allowed_mentions=NO_MENTIONS)
+                except discord.HTTPException:
+                    return await ctx.send("I need permission to edit the AI channel topic and send its privacy notice. Chat mode was not enabled.",ephemeral=True,allowed_mentions=NO_MENTIONS)
+                await self.bot.guild_settings.set_many(gid,{"ai_mode":"chat","ai_chat_channel_id":channel.id})
+            else:
+                await self.bot.guild_settings.set_many(gid,{"ai_mode":value,"ai_chat_channel_id":0})
+            self.clear_memory(gid)
         elif setting=="memory" and value in ("on","off"):
             await self.bot.guild_settings.set(gid,"ai_memory",value=="on")
             if value=="off":
@@ -240,7 +286,7 @@ class AIAssistant(commands.Cog):
             await self.bot.guild_settings.set(gid,"ai_daily_limit",int(value))
         else:
             return await ctx.send("Invalid setting or value; use /aiconfig to view options and limits.",ephemeral=True,allowed_mentions=NO_MENTIONS)
-        await ctx.send(f"AI configuration saved for this server only. Explicit AI prompts are sent to {self.config.provider_name} when enabled.",
+        await ctx.send(f"AI configuration saved for this server only. AI prompts and text in enabled dedicated chat mode are sent to {self.config.provider_name} when enabled.",
             ephemeral=True,allowed_mentions=NO_MENTIONS)
 
 

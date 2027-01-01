@@ -169,7 +169,11 @@ def automod(guild,session,s):
 def ai(guild,session,s,ai_state):
     ready,cap=ai_state
     fields=field("Server AI","ai_enabled",toggle("ai_enabled",s.get("ai_enabled",False)),"The operator must configure the API key and enable AI first.")
-    fields+=field("Interaction mode","ai_mode",select("ai_mode",[("commands","Commands only"),("mentions","Commands and direct @EDITH mentions")],s.get("ai_mode","commands")))
+    modes=[("commands","Commands only"),("mentions","Commands and direct @EDITH mentions")]
+    if s.get("ai_mode")=="chat":
+        modes.append(("chat","Dedicated AI channel chat"))
+    fields+=field("Interaction mode","ai_mode",select("ai_mode",modes,s.get("ai_mode","commands")),
+        "Enable ordinary chat in Discord with /aiconfig mode chat; a privacy notice is required.")
     fields+=field("Temporary conversation memory","ai_memory",toggle("ai_memory",s.get("ai_memory",True)),"RAM only; expires after inactivity.")
     value=s.get("ai_daily_limit",cap)
     fields+=field("Server daily request limit","ai_daily_limit",f'<input type="number" id="ai_daily_limit" name="ai_daily_limit" min="1" max="{cap}" value="{e(value)}" required>',f"Operator maximum: {cap} requests per day.")

@@ -239,6 +239,40 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.active,{})
         self.assertEqual(self.cog.usage.usage(1,30),(1,1))
 
+    async def test_plain_chat_only_in_disclosed_channel(self):
+        from cogs.ai_assistant import CHAT_NOTICE
+        self.settings.update(ai_mode="chat",ai_chat_channel_id=20)
+        self.channel.topic=CHAT_NOTICE
+        msg=SimpleNamespace(guild=self.guild,channel=self.channel,author=self.member,
+            content="Hello",webhook_id=None,reply=AsyncMock())
+        with patch("cogs.ai_assistant.configured_channel",new=AsyncMock(return_value=self.channel)):
+            await self.cog.on_message(msg)
+        self.cog.service.answer.assert_awaited_once_with("Hello",[])
+        self.assertEqual(msg.reply.await_args.kwargs["embed"].description,"Safe answer")
+
+    async def test_plain_chat_skips_missing_notice_changed_channel_and_commands(self):
+        from cogs.ai_assistant import CHAT_NOTICE
+        self.settings.update(ai_mode="chat",ai_chat_channel_id=20)
+        msg=SimpleNamespace(guild=self.guild,channel=self.channel,author=self.member,
+            content="Hello",webhook_id=None,reply=AsyncMock())
+        with patch("cogs.ai_assistant.configured_channel",new=AsyncMock(return_value=self.channel)):
+            self.channel.topic=""
+            await self.cog.on_message(msg)
+            self.channel.topic=CHAT_NOTICE
+            self.settings["ai_chat_channel_id"]=21
+            await self.cog.on_message(msg)
+            self.settings["ai_chat_channel_id"]=20
+            msg.content=".unknown"
+            await self.cog.on_message(msg)
+            msg.content="Hello"
+            msg.attachments=[object()]
+            await self.cog.on_message(msg)
+            msg.attachments=[]
+            msg.mentions=[object()]
+            await self.cog.on_message(msg)
+        self.cog.service.answer.assert_not_awaited()
+        self.assertEqual(self.cog.usage.usage(1,30),(0,0))
+
     async def test_ordinary_chat_and_existing_mention_commands_not_forwarded(self):
         msg=SimpleNamespace(guild=self.guild,channel=self.channel,author=self.member,
             content="ordinary chat",webhook_id=None,reply=AsyncMock())
