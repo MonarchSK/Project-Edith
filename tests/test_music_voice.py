@@ -1,4 +1,7 @@
 import struct
+import inspect
+import davey
+from importlib.metadata import version
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, AsyncMock, patch
@@ -98,3 +101,11 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         guild.channels.append(created)
         await cog.music_channel.callback(cog,ctx)
         guild.create_voice_channel.assert_awaited_once()
+
+    def test_davey_api_matches_discord_py_release(self):
+        # 0.2 introduces a separate key-transition step absent from 2.7.1.
+        self.assertEqual(version("discord.py"), "2.7.1")
+        self.assertEqual(version("davey"), "0.1.7")
+        self.assertEqual(list(inspect.signature(davey.DaveSession.process_welcome).parameters), ["self", "welcome"])
+        self.assertEqual(list(inspect.signature(davey.DaveSession.process_commit).parameters), ["self", "commit"])
+        self.assertGreaterEqual(davey.DAVE_PROTOCOL_VERSION, 1)

@@ -7,6 +7,7 @@ import collections
 import random
 import math
 import struct
+from importlib.metadata import version, PackageNotFoundError
 import re
 from typing import Optional, Union
 from core.routing import dedicated_backup_guild, is_backup_channel
@@ -47,6 +48,10 @@ def initialize_opus():
 
 
 OPUS_INITIALIZED = initialize_opus()
+try:
+    print(f"[VOICE INIT] discord.py={discord.__version__} davey={version('davey')}")
+except PackageNotFoundError:
+    print("[VOICE WARNING] DAVE voice dependency is unavailable.")
 
 
 def resolve_ffmpeg_binary() -> str:

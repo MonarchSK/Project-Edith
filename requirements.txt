@@ -1,5 +1,7 @@
-discord.py[voice]>=2.7.0
-davey>=0.1.0
+# Keep this voice pair together: discord.py 2.7.1 uses davey's 0.1 MLS
+# transition API. davey 0.2+ requires a new handshake implementation.
+discord.py[voice]==2.7.1
+davey==0.1.7
 PyNaCl>=1.5.0
 imageio-ffmpeg>=0.5.1
 aiosqlite>=0.19.0
