@@ -54,3 +54,47 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             convert.assert_awaited_once_with(interaction)
         await cog.prefix_play.callback(cog,context,query="testaudio")
         self.assertEqual(cog.run_audio_test.await_count,2)
+
+    async def test_musicchannel_copies_stage_as_regular_voice_without_mutating_source(self):
+        guild=MagicMock(spec=discord.Guild)
+        guild.id=123
+        guild.me=MagicMock(spec=discord.Member)
+        source=MagicMock(spec=discord.StageChannel)
+        source.guild=guild
+        source.id=77
+        source.name="🎵・Edith Music (Beta)"
+        source.category_id=88
+        source.category=object()
+        source.overwrites={object(): discord.PermissionOverwrite(view_channel=False)}
+        source.bitrate=96000
+        source.nsfw=False
+        source.user_limit=0
+        source.permissions_for.return_value=discord.Permissions(view_channel=True,connect=True,speak=True)
+        guild.channels=[source]
+        created=MagicMock(spec=discord.VoiceChannel)
+        created.id=99
+        created.mention="<#99>"
+        created.permissions_for.return_value=discord.Permissions(connect=True,speak=True)
+        guild.create_voice_channel=AsyncMock(return_value=created)
+        ctx=MagicMock()
+        ctx.guild=guild
+        ctx.author.id=5
+        ctx.defer=AsyncMock()
+        ctx.send=AsyncMock()
+        cog=Music(MagicMock())
+        await cog.music_channel.callback(cog,ctx)
+        guild.create_voice_channel.assert_awaited_once()
+        args=guild.create_voice_channel.await_args
+        self.assertEqual(args.args,("🎵・Edith Music",))
+        self.assertIs(args.kwargs["category"],source.category)
+        self.assertEqual(args.kwargs["overwrites"],source.overwrites)
+        self.assertEqual(args.kwargs["bitrate"],96000)
+        self.assertIsNone(args.kwargs["rtc_region"])
+        source.edit.assert_not_called()
+        source.delete.assert_not_called()
+        # Same-name duplicate is never cloned or modified.
+        created.name="🎵・Edith Music"
+        created.category_id=source.category_id
+        guild.channels.append(created)
+        await cog.music_channel.callback(cog,ctx)
+        guild.create_voice_channel.assert_awaited_once()

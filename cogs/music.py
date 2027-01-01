@@ -7,6 +7,9 @@ import collections
 import random
 import math
 import struct
+import re
+from typing import Optional, Union
+from core.routing import dedicated_backup_guild, is_backup_channel
 from core.presentation import styled_embed
 import discord
 from discord import app_commands
@@ -487,6 +490,7 @@ class Music(commands.Cog):
         self.bot = bot
         self.states: dict[int, GuildMusicState] = {}
         self.voice_test_times: dict[int, float] = {}
+        self.music_channel_locks = collections.defaultdict(asyncio.Lock)
         self.persistent_view = MusicPlayerControllerView()
 
     async def cog_load(self):
@@ -540,6 +544,56 @@ class Music(commands.Cog):
             await reply(blocker)
             return None
         return vc
+
+    @commands.hybrid_command(name="musicchannel", description="Administrator: create a regular voice channel from EDITH Music.")
+    @commands.guild_only()
+    @commands.has_guild_permissions(administrator=True)
+    @app_commands.describe(name="New voice channel name", source="Optional existing voice or Stage channel to copy")
+    async def music_channel(self, ctx: commands.Context, name: str = "🎵・Edith Music",
+                            source: Optional[Union[discord.VoiceChannel, discord.StageChannel]] = None):
+        """Copy the music channel configuration without deleting or changing the original."""
+        guild = ctx.guild
+        if not guild or dedicated_backup_guild(guild.id) or is_backup_channel(ctx.channel):
+            return await ctx.send("Unavailable here.", ephemeral=True)
+        name = name.strip()
+        if not name or len(name) > 100:
+            return await ctx.send("Choose a channel name of 1–100 characters.", ephemeral=True)
+        def norm(value):
+            return re.sub(r"[^a-z0-9]+", "-", value.casefold()).strip("-")
+        if source is None:
+            # Exact normalized names only; never guess a private voice channel.
+            matches = [c for c in guild.channels if isinstance(c, (discord.VoiceChannel, discord.StageChannel))
+                       and norm(c.name) == "edith-music-beta"]
+            if not matches:
+                matches = [c for c in guild.channels if isinstance(c, (discord.VoiceChannel, discord.StageChannel))
+                           and norm(c.name) == "edith-music"]
+            if len(matches) != 1:
+                return await ctx.send("Select the existing EDITH Music channel using the source option.", ephemeral=True)
+            source = matches[0]
+        if not isinstance(source, (discord.VoiceChannel, discord.StageChannel)) or source.guild.id != guild.id:
+            return await ctx.send("Choose an existing voice or Stage channel in this server.", ephemeral=True)
+        if not guild.me or not source.permissions_for(guild.me).view_channel:
+            return await ctx.send("EDITH cannot view the source channel.", ephemeral=True)
+        if not source.permissions_for(ctx.author).view_channel:
+            return await ctx.send("You cannot view the source channel.", ephemeral=True)
+        await ctx.defer(ephemeral=True)
+        async with self.music_channel_locks[guild.id]:
+            duplicate = next((c for c in guild.channels if c.category_id == source.category_id
+                              and norm(c.name) == norm(name)), None)
+            if duplicate:
+                return await ctx.send("A channel with that name already exists in the source category. Choose a different name.", ephemeral=True)
+            try:
+                channel = await guild.create_voice_channel(
+                    name, category=source.category, overwrites=source.overwrites,
+                    bitrate=source.bitrate, user_limit=getattr(source, "user_limit", 0),
+                    rtc_region=None, nsfw=source.nsfw, reason=f"EDITH Music copy requested by administrator {ctx.author.id}")
+            except (discord.Forbidden, discord.HTTPException):
+                return await ctx.send("Discord rejected channel creation. Check EDITH's Manage Channels permission and role hierarchy.", ephemeral=True)
+        print(f"[MUSIC CHANNEL {guild.id}] created regular voice channel {channel.id}, source={source.id}")
+        perms = channel.permissions_for(guild.me)
+        warning = "" if perms.connect and perms.speak else " EDITH still needs Connect and Speak in the new channel."
+        await ctx.send(f"Created {channel.mention} as a regular voice channel. Original unchanged; region set to Automatic.{warning}", ephemeral=True,
+                       allowed_mentions=discord.AllowedMentions.none())
 
     @commands.hybrid_command(name="testaudio", description="Test Discord voice using a four-second local tone.")
     @commands.guild_only()
