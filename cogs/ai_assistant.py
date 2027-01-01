@@ -1,6 +1,7 @@
 """Explicit AI chat in a configured guild channel; never a moderation or admin agent."""
 import asyncio
 import re
+import time
 import discord
 from core.presentation import member_embed
 from discord import app_commands
@@ -11,7 +12,7 @@ from core.ai_store import AIUsage
 from core.routing import configured_channel
 
 NO_MENTIONS=discord.AllowedMentions.none()
-SECRET_LIKE=re.compile(r"(?i)(?:\bsk-[a-z0-9_-]{16,}|\b(?:mfa\.)[a-z0-9_-]{20,}|\b[a-z0-9_-]{20,}\.[a-z0-9_-]{6,}\.[a-z0-9_-]{20,}\b|\bauthorization\s*:\s*bearer\s+\S+)")
+SECRET_LIKE=re.compile(r"(?i)(?:\b(?:gsk_|xai-)[a-z0-9_-]{16,}|\bsk-[a-z0-9_-]{16,}|\b(?:mfa\.)[a-z0-9_-]{20,}|\b[a-z0-9_-]{20,}\.[a-z0-9_-]{6,}\.[a-z0-9_-]{20,}\b|\bauthorization\s*:\s*bearer\s+\S+)")
 
 
 class AIAssistant(commands.Cog):
@@ -24,6 +25,8 @@ class AIAssistant(commands.Cog):
         # No unbounded waiting queue; one live question per guild member.
         self.active={}
         self.invalidated=set()
+        self.groq_next=0.0
+        print(f"[AI CONFIG] Provider={self.config.provider}; {'ready (key configured)' if self.config.ready else 'disabled or key missing'}",flush=True)
         self.prune_memory.start()
 
     def cog_unload(self):
@@ -81,10 +84,13 @@ class AIAssistant(commands.Cog):
             return await send("Your previous AI request is still running.")
         if len(self.active)>=self.config.max_concurrent:
             return await send("EDITH is busy. Try again shortly.")
+        if self.config.provider=="groq" and time.monotonic()<getattr(self,"groq_next",0):
+            return await send("Free AI is cooling down. Try again in a minute.")
         token=object()
         self.active[active_key]=token
         # Separate visibility scopes prevent a private slash answer resurfacing in public.
         memory_key=(guild_id,channel.id,user_id,private)
+        submitted=False
         try:
             guild_limit,user_limit=await self.limits(guild_id)
             reservation=await asyncio.to_thread(self.usage.reserve,guild_id,user_id,
@@ -101,10 +107,11 @@ class AIAssistant(commands.Cog):
                 return await send("AI access changed. No question was submitted.")
             remember=bool(await self.setting(guild_id,"ai_memory",True)) and token not in self.invalidated
             history=self.memory.get(memory_key) if remember else []
+            submitted=True
             answer=await self.service.answer(question,history)
             if not await self.setting(guild_id,"ai_enabled",False) or not await self.allowed_channel(guild,channel,member,private):
                 return await send("AI access changed while the request was running.")
-            embed=member_embed("EDITH AI",member,description=answer,section="AI")
+            embed=member_embed("EDITH AI",member,description=answer,section=f"AI · {self.config.provider_name}")
             embed.set_footer(text="AI-generated; may be inaccurate • /aiclear resets conversation context")
             await send(embed=embed)
             if remember and token not in self.invalidated and await self.setting(guild_id,"ai_memory",True):
@@ -121,11 +128,13 @@ class AIAssistant(commands.Cog):
             print(f"[AI] Request failed: {type(exc).__name__}")
             await send("EDITH AI could not complete this request.")
         finally:
+            if submitted and self.config.provider=="groq":
+                self.groq_next=time.monotonic()+65
             if self.active.get(active_key) is token:
                 self.active.pop(active_key,None)
             self.invalidated.discard(token)
 
-    @commands.hybrid_command(name="ai",aliases=["ask"],description="Ask EDITH AI (sends your question to OpenAI).")
+    @commands.hybrid_command(name="ai",aliases=["ask"],description="Ask EDITH AI in the AI channel (sends explicit prompts to the configured provider).")
     @commands.guild_only()
     async def ai(self,ctx,*,question:str):
         """Ask in the configured AI channel. Slash replies are private; prefix replies are public."""
@@ -181,10 +190,10 @@ class AIAssistant(commands.Cog):
     @commands.hybrid_command(name="aiprivacy",description="See what EDITH AI sends and retains.")
     @commands.guild_only()
     async def aiprivacy(self,ctx):
-        await ctx.send("EDITH sends only your explicit question and your recent scoped AI conversation (if memory is on) to OpenAI. "
+        await ctx.send(f"EDITH sends only your explicit question and your recent scoped AI conversation (if memory is on) to {self.config.provider_name}. "
             "Input and output are safety-checked. No server records or unrelated messages are sent. "
             "Temporary conversation context is kept in RAM and expires after 15 minutes of inactivity; /aiclear resets it. "
-            "Request counts are stored in SQLite for quotas, not transcripts. OpenAI's own retention policy applies. "
+            f"Request counts are stored in SQLite for quotas, not transcripts. {self.config.provider_name}'s data policy applies. "
             "Slash replies are private; prefix and mention conversations are public in Discord and existing server logs may apply. "
             "Do not share passwords, tokens, financial details, or sensitive personal information.",
             ephemeral=True,allowed_mentions=NO_MENTIONS)
@@ -205,7 +214,7 @@ class AIAssistant(commands.Cog):
             mode=await self.setting(gid,"ai_mode","commands")
             memory=await self.setting(gid,"ai_memory",True)
             return await ctx.send(f"Operator: {'ready' if self.config.ready else 'disabled or not configured'}\n"
-                f"Server enabled: {enabled}\nAI channel: {channel.mention if channel else 'not configured'}\n"
+                f"Provider: {self.config.provider_name} ({self.config.model})\nServer enabled: {enabled}\nAI channel: {channel.mention if channel else 'not configured'}\n"
                 f"Mode: {mode}\nTemporary memory: {memory}\nServer daily limit: {limit}\n"
                 "Options: enabled on/off, mode commands/mentions, memory on/off, limit <number>. "
                 "Configure the channel with /serverconfig ai.",ephemeral=True,allowed_mentions=NO_MENTIONS)
@@ -226,7 +235,7 @@ class AIAssistant(commands.Cog):
             await self.bot.guild_settings.set(gid,"ai_daily_limit",int(value))
         else:
             return await ctx.send("Invalid setting or value; use /aiconfig to view options and limits.",ephemeral=True,allowed_mentions=NO_MENTIONS)
-        await ctx.send("AI configuration saved for this server only. Explicit AI prompts are sent to OpenAI when enabled.",
+        await ctx.send(f"AI configuration saved for this server only. Explicit AI prompts are sent to {self.config.provider_name} when enabled.",
             ephemeral=True,allowed_mentions=NO_MENTIONS)
 
 

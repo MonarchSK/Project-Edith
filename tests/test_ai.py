@@ -229,3 +229,70 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
             await self.cog.on_message(msg)
         self.cog.service.answer.assert_not_awaited()
         self.assertEqual(self.cog.usage.usage(1,30),(0,0))
+
+
+def groq_response(content, finish="stop"):
+    return {"choices":[{"message":{"role":"assistant","content":content,
+            "reasoning":"internal reasoning never returned"},"finish_reason":finish}]}
+
+
+class GroqProviderTests(unittest.IsolatedAsyncioTestCase):
+    def config(self):
+        return AIConfig(provider="groq",enabled=True,api_key="dummy-groq",model="openai/gpt-oss-20b")
+
+    async def test_generation_and_two_safety_checks(self):
+        service=AIService(self.config())
+        service._post=AsyncMock(side_effect=[groq_response('{"violation":0}'),
+            groq_response("Hello community"),groq_response('{"violation":0}')])
+        self.assertEqual(await service.answer("hello",[]),"Hello community")
+        calls=service._post.await_args_list
+        self.assertEqual([c.args[1] for c in calls],["/chat/completions"]*3)
+        self.assertEqual([c.args[2]["model"] for c in calls],["openai/gpt-oss-safeguard-20b","openai/gpt-oss-20b","openai/gpt-oss-safeguard-20b"])
+        self.assertNotIn("tools",calls[1].args[2])
+        self.assertNotIn("dummy-groq",str(calls[1].args[2]))
+
+    async def test_block_or_invalid_verdict_fails_closed(self):
+        service=AIService(self.config())
+        for verdict in ('{"violation":1}','{"violation":false}','{"violation":0,"extra":1}','not JSON'):
+            service._post=AsyncMock(return_value=groq_response(verdict))
+            with self.assertRaises((AIContentBlocked,AIProviderError)):
+                await service.answer("hello",[])
+            service._post.assert_awaited_once()
+        service._post=AsyncMock(side_effect=[groq_response('{"violation":0}'),
+            groq_response("unsafe answer"),groq_response('{"violation":1}')])
+        with self.assertRaises(AIContentBlocked):
+            await service.answer("hello",[])
+
+    async def test_provider_never_falls_back_and_key_is_not_mixed(self):
+        from core.ai_service import GROQ_ROOT
+        service=AIService(self.config())
+        response=SimpleNamespace(status=200,json=AsyncMock(return_value={"ok":True}))
+        cm=MagicMock();cm.__aenter__=AsyncMock(return_value=response);cm.__aexit__=AsyncMock()
+        session=SimpleNamespace(post=MagicMock(return_value=cm))
+        await service._post(session,"/chat/completions",{},10)
+        self.assertEqual(session.post.call_args.args[0],GROQ_ROOT+"/chat/completions")
+        self.assertFalse(session.post.call_args.kwargs["allow_redirects"])
+        self.assertEqual(session.post.call_args.kwargs["headers"]["Authorization"],"Bearer dummy-groq")
+        with patch.dict("os.environ",{"EDITH_AI_ENABLED":"1","EDITH_AI_PROVIDER":"groq","OPENAI_API_KEY":"other"},clear=True):
+            self.assertFalse(AIConfig.from_env().ready)
+        with patch.dict("os.environ",{"EDITH_AI_ENABLED":"1","EDITH_AI_PROVIDER":"groq","GROQ_API_KEY":"dummy"},clear=True):
+            c=AIConfig.from_env()
+            self.assertTrue(c.ready)
+            self.assertEqual(c.model,"openai/gpt-oss-20b")
+            self.assertEqual(c.max_concurrent,1)
+            self.assertEqual(c.user_limit,3)
+
+    async def test_groq_global_cooldown_blocks_another_member_before_quota(self):
+        from dataclasses import replace
+        fixture=CogTests()
+        fixture.setUp()
+        try:
+            fixture.cog.config=replace(self.config(),max_concurrent=1)
+            await fixture.ask()
+            fixture.member.id=31
+            sent=await fixture.ask()
+            self.assertIn("cooling down",sent.await_args.args[0])
+            fixture.cog.service.answer.assert_awaited_once()
+            self.assertEqual(fixture.cog.usage.usage(1,31),(0,1))
+        finally:
+            fixture.doCleanups()

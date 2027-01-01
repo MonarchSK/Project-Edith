@@ -149,22 +149,23 @@ Each guild may run five concurrent competitions, each with up to 25 entrants, 25
 
 ## Phase 5 — EDITH AI assistant
 
-AI is optional and disabled by default at both operator and guild level. It uses the OpenAI Responses API and an operator-chosen text model (default `gpt-5.4-mini`) with the existing async HTTP stack. An API key and separate API billing/credits are required. No key or real request is needed to start EDITH or run the offline tests. See the [OpenAI API quickstart](https://developers.openai.com/api/docs/quickstart).
+AI is optional and disabled by default at both operator and guild level. Choose OpenAI (default, paid API) or GroqCloud (a separate provider with a rate-limited free plan, not xAI Grok). No key or real request is needed to start EDITH or run the offline tests. See the [Groq quickstart](https://console.groq.com/docs/quickstart) and [OpenAI quickstart](https://developers.openai.com/api/docs/quickstart).
 
 **Operator setup (hosting environment, not Discord or GitHub):**
 
 ```dotenv
 EDITH_AI_ENABLED=1
-OPENAI_API_KEY=your_private_key_here
-OPENAI_MODEL=gpt-5.4-mini
-AI_GLOBAL_DAILY_LIMIT=100
+EDITH_AI_PROVIDER=groq
+GROQ_API_KEY=your_private_key_here
+GROQ_MODEL=openai/gpt-oss-20b
+AI_GLOBAL_DAILY_LIMIT=30
 AI_GUILD_DAILY_LIMIT=30
-AI_USER_DAILY_LIMIT=5
-AI_MAX_CONCURRENT=3
+AI_USER_DAILY_LIMIT=3
+AI_MAX_CONCURRENT=1
 AI_COOLDOWN_SECONDS=20
 ```
 
-Set these as secrets/environment variables on the hosting platform or a local ignored `.env`. Never send an API key to the bot, paste one in Discord or commit one to source. Never put it in a server setting. Invalid AI limits disable AI instead of breaking unrelated cogs. The request caps, maximum 1,500 input characters and 650 output tokens, three concurrent requests, and lack of automatic retries limit exposure; they are request limits, not a dollar-denominated billing cap. Configure project-side usage controls and monitor API usage as well.
+Set these as secrets/environment variables on the hosting platform or a local ignored `.env`. Never send an API key to the bot, paste one in Discord or commit one to source. Never put it in a server setting. Invalid AI limits disable AI instead of breaking unrelated cogs. The request caps, maximum 1,500 input characters and 650 output tokens, one concurrent Groq request, and lack of automatic retries limit exposure; they are request limits, not a dollar-denominated billing cap. Configure project-side usage controls and monitor API usage as well.
 
 **Chill-Verse setup:** `/securitysetup` maps the existing chat-ai channel if present; alternatively use `/serverconfig ai CHANNEL_ID`. Then an actual server administrator uses `/aiconfig setting:enabled value:on`. The AI service never creates channels. If a configured channel is missing or disabled it will not redirect prompts elsewhere. Other servers are independently opt-in.
 
@@ -178,9 +179,9 @@ Set these as secrets/environment variables on the hosting platform or a local ig
 
 AI configuration options: `enabled on/off`, `mode commands/mentions` (default commands; mentions accepts a question explicitly starting with @EDITH while preserving normal mention-prefix commands), `memory on/off` (default on), and `limit NUMBER` (at most the operator's guild and global limits). No ordinary message is forwarded. Slash replies are private/ephemeral; prefix and opt-in mention replies are public. No mass mentions or attachments are processed.
 
-AI input and output are checked using the OpenAI moderation endpoint. A failed safety check blocks delivery rather than skipping the check. EDITH has no tools, web access, server records, or authority to run moderation, role changes, or giveaways on behalf of the model. It only generates text and may be inaccurate. It blocks common credential patterns before sending but is not a complete secret detector.
+AI input and output are checked using the OpenAI moderation endpoint for OpenAI or Groq’s GPT-OSS-Safeguard model for Groq. The Groq path limits simultaneous requests to one with a 65-second cooldown after each submitted request to accommodate free-tier moderation quotas; quotas and model availability depend on the provider account. Keep the Groq account on its Free plan to avoid paid usage. A failed safety check blocks delivery rather than skipping the check. EDITH has no tools, web access, server records, or authority to run moderation, role changes, or giveaways on behalf of the model. It only generates text and may be inaccurate. It blocks common credential patterns before sending but is not a complete secret detector.
 
-EDITH sends the explicit question and, when enabled, only up to three previous turns from the same guild, channel, member and visibility scope. Conversation memory is RAM-only, expires after 15 minutes of inactivity, and is bounded; slash/private context cannot reappear in public replies. Reset it with `/aiclear`, disable memory with `/aiconfig memory off`, or restart EDITH. A reset does not undo an already-submitted API request. SQLite stores only date/guild/member request counts and last request time, not AI transcripts; rows older than the seven-day retention window are pruned on subsequent requests (normal database backups may contain older counts). Accepted attempts, including provider failures, count toward limits, which reset at 00:00 UTC. Normal Discord message history and existing public-message audit logs still apply. API calls request `store:false`; OpenAI's separate abuse-monitoring and data-retention policies apply ([data controls](https://developers.openai.com/api/docs/guides/your-data)). This is not guaranteed zero retention. Avoid sensitive personal data and secrets.
+EDITH sends the explicit question and, when enabled, only up to three previous turns from the same guild, channel, member and visibility scope. Conversation memory is RAM-only, expires after 15 minutes of inactivity, and is bounded; slash/private context cannot reappear in public replies. Reset it with `/aiclear`, disable memory with `/aiconfig memory off`, or restart EDITH. A reset does not undo an already-submitted API request. SQLite stores only date/guild/member request counts and last request time, not AI transcripts; rows older than the seven-day retention window are pruned on subsequent requests (normal database backups may contain older counts). Accepted attempts, including provider failures, count toward limits, which reset at 00:00 UTC. Normal Discord message history and existing public-message audit logs still apply. OpenAI Responses requests use `store:false`. The chosen provider’s data policies apply ([OpenAI](https://developers.openai.com/api/docs/guides/your-data), [Groq](https://console.groq.com/docs/your-data)). This is not guaranteed zero retention. Avoid sensitive personal data and secrets.
 
 Run the offline tests, then test in a private Discord server with a configured API key, low request limits and a small prompt. No live API call or deployment is performed by the tests.
 
