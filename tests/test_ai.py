@@ -170,6 +170,26 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
             await self.cog.handle_question(self.guild,self.channel,self.member,question,private,send)
         return send
 
+    async def test_slash_ai_public_reply_does_not_use_old_private_context(self):
+        self.cog.memory.remember((1,20,30,True),"old private question","old private answer")
+        ctx=SimpleNamespace(guild=self.guild,channel=self.channel,author=self.member,
+                            interaction=object(),defer=AsyncMock(),send=AsyncMock())
+        with patch("cogs.ai_assistant.configured_channel",new=AsyncMock(return_value=self.channel)):
+            await AIAssistant.ai.callback(self.cog,ctx,question="public question")
+        ctx.defer.assert_awaited_once_with(ephemeral=False)
+        self.assertFalse(ctx.send.await_args.kwargs["ephemeral"])
+        self.cog.service.answer.assert_awaited_once_with("public question",[])
+        self.assertEqual(self.cog.memory.get((1,20,30,False)),[("user","public question"),("assistant","Safe answer")])
+
+    async def test_wrong_channel_slash_notice_remains_private(self):
+        ctx=SimpleNamespace(guild=self.guild,channel=self.channel,author=self.member,
+                            interaction=object(),defer=AsyncMock(),send=AsyncMock())
+        with patch("cogs.ai_assistant.configured_channel",new=AsyncMock(return_value=None)):
+            await AIAssistant.ai.callback(self.cog,ctx,question="hello")
+        ctx.defer.assert_not_awaited()
+        self.assertTrue(ctx.send.await_args.kwargs["ephemeral"])
+        self.cog.service.answer.assert_not_awaited()
+
     async def test_ai_off_and_wrong_channel_do_not_charge_or_forward(self):
         self.settings["ai_enabled"]=False
         await self.ask()

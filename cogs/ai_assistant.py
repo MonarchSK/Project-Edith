@@ -134,17 +134,22 @@ class AIAssistant(commands.Cog):
                 self.active.pop(active_key,None)
             self.invalidated.discard(token)
 
-    @commands.hybrid_command(name="ai",aliases=["ask"],description="Ask EDITH AI in the AI channel (sends explicit prompts to the configured provider).")
+    @commands.hybrid_command(name="ai",aliases=["ask"],description="Ask EDITH AI publicly in the AI channel (prompts sent to the configured provider).")
     @commands.guild_only()
     async def ai(self,ctx,*,question:str):
-        """Ask in the configured AI channel. Slash replies are private; prefix replies are public."""
-        await ctx.defer(ephemeral=True)
+        """Ask in the configured AI channel. Slash and prefix answers are public."""
+        # Keep wrong-channel slash notices private; do not publish a question or
+        # reuse the old private slash history when switching to public replies.
+        if ctx.interaction and not await self.allowed_channel(ctx.guild,ctx.channel,ctx.author,False):
+            return await ctx.send("Use EDITH's configured AI channel with permission to send messages.",
+                ephemeral=True,allowed_mentions=NO_MENTIONS)
+        await ctx.defer(ephemeral=False)
         async def send(text=None,*,embed=None):
             if embed:
-                await ctx.send(embed=embed,ephemeral=True,allowed_mentions=NO_MENTIONS)
+                await ctx.send(embed=embed,ephemeral=False,allowed_mentions=NO_MENTIONS)
             else:
-                await ctx.send(text,ephemeral=True,allowed_mentions=NO_MENTIONS)
-        await self.handle_question(ctx.guild,ctx.channel,ctx.author,question,bool(ctx.interaction),send)
+                await ctx.send(text,ephemeral=False,allowed_mentions=NO_MENTIONS)
+        await self.handle_question(ctx.guild,ctx.channel,ctx.author,question,False,send)
 
     @commands.Cog.listener()
     async def on_message(self,message):
@@ -194,7 +199,7 @@ class AIAssistant(commands.Cog):
             "Input and output are safety-checked. No server records or unrelated messages are sent. Use only for safe, lawful community conversation. "
             "Temporary conversation context is kept in RAM and expires after 15 minutes of inactivity; /aiclear resets it. "
             f"Request counts are stored in SQLite for quotas, not transcripts. {self.config.provider_name}'s data policy applies. "
-            "Slash replies are private; prefix and mention conversations are public in Discord and existing server logs may apply. "
+            "Slash, prefix and mention AI conversations are public to everyone who can view the configured AI channel. Existing server logs may apply. "
             "Do not share passwords, tokens, financial details, or sensitive personal information.",
             ephemeral=True,allowed_mentions=NO_MENTIONS)
 
